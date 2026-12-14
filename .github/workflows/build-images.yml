@@ -32,6 +32,13 @@ jobs:
           ref: ${{ env.XOUS_CORE_REV }}
           path: xous-core
 
+      # "Run host & firmware unit suites" below runs `cargo test --workspace`,
+      # which builds crates/glassctl -> hidapi -> pkg-config `libudev`.
+      - name: Install Linux system dependencies (libudev for hidapi)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev pkg-config
+
       - name: Install Rust & Xous RISC-V toolkit
         uses: dtolnay/rust-toolchain@stable
         with:
