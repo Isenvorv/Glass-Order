@@ -6,6 +6,7 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  XOUS_CORE_REV: "d1d4b9bca6300468f9c1392ec8696820c2778da8"
 
 jobs:
   verify:
@@ -50,6 +51,20 @@ jobs:
           cargo test --release -p glass-test-vectors m2_front_run_roulette_uniform_vs_leaky_beacon_control -- --ignored --nocapture
           cargo test --release -p glass-proto --test proptest_mutations -- --ignored --nocapture
           cargo build --workspace --release
+
+      # firmware/Cargo.toml patches crates-io (getrandom, aes) against
+      # ../../xous-core, and the cfg(target_os = "xous") deps resolve at
+      # ../../../xous-core/*, i.e. a sibling of $GITHUB_WORKSPACE. Cargo reads
+      # those manifests during resolution even for host-only test runs, so the
+      # checkout must exist. actions/checkout cannot write outside the workspace.
+      - name: Checkout pinned xous-core as a sibling of the workspace
+        run: |
+          XOUS_DIR="$GITHUB_WORKSPACE/../xous-core"
+          rm -rf "$XOUS_DIR"
+          git init -q "$XOUS_DIR"
+          git -C "$XOUS_DIR" remote add origin https://github.com/betrusted-io/xous-core
+          git -C "$XOUS_DIR" fetch -q --depth 1 origin "$XOUS_CORE_REV"
+          git -C "$XOUS_DIR" checkout -q --detach FETCH_HEAD
 
       - name: Firmware tests (incl. T3 1M no-panic & signing-oracle)
         working-directory: firmware
