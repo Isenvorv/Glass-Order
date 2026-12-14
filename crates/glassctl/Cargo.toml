@@ -1,0 +1,21 @@
+[package]
+name = "glassctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glass-proto = { path = "../glass-proto" }
+glass-model = { path = "../glass-model" }
+glass-sdk = { path = "../glass-sdk" }
+clap = { workspace = true }
+ciborium = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0"
+hex = { workspace = true }
+hidapi = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+rand_core = { version = "0.6", features = ["getrandom"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }

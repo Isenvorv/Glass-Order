@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "ordererd",
+    "hostlink",
+    "bio-frontpanel",
+    "board-wipe",
+    "bio-b0-fifo",
+    "smoke-runner",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+debug = false
+strip = false
+
+[patch.crates-io]
+getrandom = { path = "../../xous-core/imports/getrandom" }
+aes = { path = "../../xous-core/services/aes" }
+sha2 = { git = "https://github.com/betrusted-io/hashes.git", branch = "sha2-v0.10.8-xous" }
+curve25519-dalek = { git = "https://github.com/betrusted-io/curve25519-dalek.git", branch = "main" }
+usb-device = { git = "https://github.com/betrusted-io/usb-device.git", branch = "main" }
+ring = { git = "https://github.com/betrusted-io/ring-xous", rev = "5f86cb10bebd521a45fb3abb06995200aeda2948" }

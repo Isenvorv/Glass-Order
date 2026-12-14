@@ -1,0 +1,348 @@
+{
+  "schema": "glass-order-ledger-v4",
+  "commit": "c932381",
+  "entries": [
+    {
+      "id": "C-A",
+      "claim": "Notary core (HID ping/status, export epochs 1+2, pinned Python verify 23 receipts, GET_RECEIPT, 0 OWC/journal growth) re-verified on S_RC Dabao silicon",
+      "label": "BOARD-TESTED",
+      "command": "bash scripts/board-regression.sh --device-id 2f982b3323b8397ab1fbb6b79446af5dc63c2cfc4f3a5d4b9ce90ce9fa1bf23a",
+      "log_path": "evidence/hardware-logs/03-s_rc-regression.log",
+      "log_sha256": "7e6a6dd66c0b0dd123b40abf9d1c4c55c40644e71cd0f142701869623e37e3d1",
+      "commit": "c867ce1",
+      "image_sha256": "a65a5504ed84814615e7535144217f9741a7458e0bbf3b86964143c80e2677b6",
+      "negative_control_path": "../dossier_out_07/gates/ctrl_A1.log"
+    },
+    {
+      "id": "C-B",
+      "claim": "Host model, ordererd (RramSlotStorage), and board conformance-ram execute bit-identically on Dabao RV32 silicon (24 steps sha256=2de55b3863dc87c1..)",
+      "label": "BOARD-TESTED",
+      "command": "glassctl --hid smoke conformance-ram",
+      "log_path": "evidence/hardware-logs/02-smoke-ladder.log",
+      "log_sha256": "8b6a404e4f1ffe541c27a7fab23b362047eb3f28fbb89ac374f52fd7838137ab",
+      "commit": "d0f42bc",
+      "image_sha256": "3eb8787ba53ceb27c201a018cf7e3b574fb7e3c8a120d7741b377e59e822e971",
+      "negative_control_path": "../dossier_out_07/gates/ctrl_T2_10.log"
+    },
+    {
+      "id": "C-C",
+      "claim": "Hostile software (PID 9) and hostile BIO fenced from keystore, MMIO, and BIO (host predicate + Sv32/ACL gates pass; old v0.2 probe images UNRECOVERABLE-PROVENANCE; S_RC+P board probe NOT-RUN)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_H1.sh",
+      "log_path": "../dossier_out_07/gates/g_H1.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_H1.log"
+    },
+    {
+      "id": "C-D",
+      "claim": "BIO silicon ladder (witness-bench 64/64 crc=0xc1d8ae6d, bio-cycles, bio-panel PB4/5, bio-fifo 41->42 on fresh boot; bio-fence exc preserved) & sim fault differential",
+      "label": "BOARD-TESTED",
+      "command": "glassctl --hid smoke witness-bench",
+      "log_path": "evidence/hardware-logs/02-smoke-ladder.log",
+      "log_sha256": "8b6a404e4f1ffe541c27a7fab23b362047eb3f28fbb89ac374f52fd7838137ab",
+      "commit": "d0f42bc",
+      "image_sha256": "3eb8787ba53ceb27c201a018cf7e3b574fb7e3c8a120d7741b377e59e822e971",
+      "negative_control_path": "../dossier_out_07/gates/ctrl_T4_witness.log"
+    },
+    {
+      "id": "C-E",
+      "claim": "Optional SH1106 OLED face (feature oled): public state only, non-blocking on I2C error, PID 9 I2C/IOX/BIO write/reconfig denied; PB11/PB12 addr=0x3c 41/41 I2C ACK on Dabao silicon",
+      "label": "BOARD-TESTED",
+      "command": "glassctl --hid smoke oled",
+      "log_path": "evidence/hardware-logs/05-oled-hello-world.log",
+      "log_sha256": "32efc3ad1b9b135119858209f7dc5022aca8e6a047fc858754eca4ee96305171",
+      "commit": "bb2251c",
+      "image_sha256": "7d653b741b5b1c6f9d10d9b99396411be537cabdc4274d506d960c0a49fa6981",
+      "negative_control_path": "../dossier_out_07/gates/ctrl_T5_oled.log"
+    },
+    {
+      "id": "C-F",
+      "claim": "Platform posture confession (PostureV1, boot_report_hash, posture.json) in EpochOpen/Status (self-reported; a reflashed device can omit or lie; board smoke-posture NOT-RUN)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_T6_posture.sh",
+      "log_path": "../dossier_out_07/gates/g_T6_posture.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_T6_posture.log"
+    },
+    {
+      "id": "C-G",
+      "claim": "On-chain GlassLog signature verification, Foundry unit/fuzz, & chain-only Anvil verify (--rpc --device-id) without host bundle (Sepolia NOT-RUN)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash scripts/anchor.sh --anvil --bundle evidence/valid",
+      "log_path": "evidence/hardware-logs/04-anvil-chain-verify.log",
+      "log_sha256": "1937d96c1ff10309559923db36ba600afdedfb338e046ca67c2b9a9131ff53be",
+      "commit": "190bef8",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_T7_forge.log"
+    },
+    {
+      "id": "C-H",
+      "claim": "Independent clean-room UF2 reproducibility (WIN-LOCAL twin builds match; independent CI-LINUX rebuild NOT-RUN until GitHub Actions run hashes matched)",
+      "label": "NOT-RUN",
+      "command": "cat images.csv",
+      "log_path": "../dossier_out_07/s_rc_build1/SHA256SUMS",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": null
+    },
+    {
+      "id": "C-I",
+      "claim": "README claim/limit tables, SILICON.md, ACL_MATRIX.md, and CLAIMS.md generated deterministically from evidence/ledger.json (L19)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_claims_lint.sh",
+      "log_path": "../dossier_out_07/gates/g_claims_lint.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_claims_lint.log"
+    },
+    {
+      "id": "A0",
+      "claim": "Repo tree, LFS/no-oversize check, environment & toolchain manifest",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_A0.sh",
+      "log_path": "../dossier_out_07/gates/g_A0.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_A0.log"
+    },
+    {
+      "id": "A1",
+      "claim": "Read-only board regression script safety (fake-glassctl harness; no send/resubmit; device-id pinned)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_A1.sh",
+      "log_path": "../dossier_out_07/gates/g_A1.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_A1.log"
+    },
+    {
+      "id": "A2",
+      "claim": "Hardware evidence hygiene & panic-scan on firmware release binaries",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_A2.sh",
+      "log_path": "../dossier_out_07/gates/g_A2.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_A2.log"
+    },
+    {
+      "id": "A3",
+      "claim": "No untracked temporary binaries or unverified archive corruption",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_A3.sh",
+      "log_path": "../dossier_out_07/gates/g_A3.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_A3.log"
+    },
+    {
+      "id": "B1",
+      "claim": "Orderer crash-recovery, SB0/SB1 tear survival, sync() write ordering, and pure-crash SafeReadOnly invariants",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_B1.sh",
+      "log_path": "../dossier_out_07/gates/g_B1.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_B1.log"
+    },
+    {
+      "id": "B2",
+      "claim": "Committed-beacon ordering fairness (chi2 roulette) & leaky-beacon differential control",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_B2.sh",
+      "log_path": "../dossier_out_07/gates/g_B2.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_B2.log"
+    },
+    {
+      "id": "B3",
+      "claim": "Persistent rollback / counter-monotonicity defenses & stale-counter differential control",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_B3.sh",
+      "log_path": "../dossier_out_07/gates/g_B3.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_B3.log"
+    },
+    {
+      "id": "B4",
+      "claim": "Hostile/tampered bundle, boundary inputs, Python/JS/Rust verifier triad agreement",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_B4.sh",
+      "log_path": "../dossier_out_07/gates/g_B4.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_B4.log"
+    },
+    {
+      "id": "C3",
+      "claim": "BIO RV32 instruction/FIFO/register simulator & VCD waveform export (no silicon run)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_C3.sh",
+      "log_path": "../dossier_out_07/gates/g_C3.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_C3.log"
+    },
+    {
+      "id": "D",
+      "claim": "Solidity GlassLog checks & Node JS verifier suite (forge absent on host -> JS suite verified, forge SOURCE-READ)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_D.sh",
+      "log_path": "../dossier_out_07/gates/g_D.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_D.log"
+    },
+    {
+      "id": "E",
+      "claim": "Web frontend XSS escaping, bridge transport, Guided Run ledger rendering",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_E.sh",
+      "log_path": "../dossier_out_07/gates/g_E.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_E.log"
+    },
+    {
+      "id": "H1",
+      "claim": "All 23 BioOp variants gated by single bio_caller_allowed predicate (PIDs 1..10 & None x feature on/off) + clean apply-patches.sh",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_H1.sh",
+      "log_path": "../dossier_out_07/gates/g_H1.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_H1.log"
+    },
+    {
+      "id": "H2",
+      "claim": "BenchCrypto disabled in default S build (enabled only under feature bench-crypto)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_H2.sh",
+      "log_path": "../dossier_out_07/gates/g_H2.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_H2.log"
+    },
+    {
+      "id": "H3",
+      "claim": "I2C/IOX/BIO ACL gating verified against open-feature control in xous-core source",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_H3.sh",
+      "log_path": "../dossier_out_07/gates/g_H3.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_H3.log"
+    },
+    {
+      "id": "R3",
+      "claim": "Image profile & PID lint (S_RC excludes insecure-open/probe/canary/bench/smoke; smoke-runner has zero keystore/AppKey/OWC code)",
+      "label": "HOST/EMU-TESTED",
+      "command": "bash gates/g_R3.sh",
+      "log_path": "../dossier_out_07/gates/g_R3.log",
+      "log_sha256": null,
+      "commit": "c932381",
+      "image_sha256": null,
+      "negative_control_path": "../dossier_out_07/gates/ctrl_R3.log"
+    }
+  ],
+  "limits": [
+    {
+      "id": "R-06",
+      "title": "HealthStats / ErrorStats unimplemented!() in xous-api-trng",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "xous-core bao1x-hal-service trng.rs traps with unimplemented!() if HealthStats or ErrorStats is called; probe D must remain excluded from standard runs."
+    },
+    {
+      "id": "R-08",
+      "title": "Epoch / RRAM lifetime exhaustion without operator auth (T2.11 / PA5)",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "Option (b): OpenEpoch/CloseEpoch remain unauthenticated on frozen v0.2 wire (~8 epochs, MAX_INTENTS_PER_EPOCH=64). Operator-signed open/close or touch presence deferred to ROADMAP."
+    },
+    {
+      "id": "R-13",
+      "title": "Plaintext intent_bytes at rest & unkeyed journal CRC-32C (T3 S3)",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "No side-effect-free AEAD/key-wrap IPC exists without keystore slots/master_key; physical RRAM extraction or unlocked boot1 can read accepted intent_bytes in slots 146..1535."
+    },
+    {
+      "id": "R-14",
+      "title": "Developer Mode USB UF2 reflashing (L17)",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "GH52HY boot1 allows unsigned UF2 flashing; posture report is self-reported; a reflashed device can omit or lie."
+    },
+    {
+      "id": "R-27",
+      "title": "USB HID listener TOFU race & host-side initial enroll TOFU",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "usb-bao1x locks HID channel to first PID at boot; host enrollment requires --expect-words / 8-word out-of-band check."
+    },
+    {
+      "id": "R-28",
+      "title": "build_id and boot_report_hash self-reported (L17)",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "Both fields are INFO/self-reported by firmware; never hardware-rooted attestation on an unlocked Developer Mode board."
+    },
+    {
+      "id": "HAL-UDMA-DOS",
+      "title": "bao1x-hal-service ConfigureUdmaClock / PeriphReset ungated (T5.3)",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "PID > 8 cannot write or reconfigure I2C/IOX/BIO pins, but can gate UDMA clocks or reset I2C0 (denial of service on OLED, cannot forge glass text)."
+    },
+    {
+      "id": "WITNESS-DIE",
+      "title": "BIO witness shares silicon die, clock, and power rail (T4.5 / PA2)",
+      "label": "DOCUMENTED-LIMIT",
+      "detail": "BIO runs on an independent RV32 core on the same bao1x die as VexRiscv; mitigates host-fed/software ordering faults, not global physical voltage/glitch fault injection."
+    }
+  ],
+  "silicon": [
+    { "block": "BIO", "status": "BOARD-TESTED", "ledger_id": "C-D", "reason": "Silicon witness-bench 64/64 (2ms), bio-cycles, bio-panel PB4/PB5, bio-fifo (fresh boot 41->42), and bio-fence exc preserved logged in 02-smoke-ladder.log" },
+    { "block": "hash", "status": "NOT USED", "ledger_id": "NONE", "reason": "S2/L16: sha2-bao1x has no Xous IPC service; direct MMIO forbidden by L15; notary uses pure-Rust sha2" },
+    { "block": "PKE", "status": "NOT USED", "ledger_id": "NONE", "reason": "S2/L16: curve25519-dalek-bao1x has no Xous IPC service; notary uses pure-Rust ed25519-dalek/x25519-dalek" },
+    { "block": "AES", "status": "NOT USED", "ledger_id": "NONE", "reason": "S2/L16: keystore AesOracle/AesKwp use Zkn + internal master_key, no fixed-key public KAT; notary uses XChaCha20Poly1305" },
+    { "block": "TRNG", "status": "USED (BOARD-TESTED v0.2)", "ledger_id": "C-A", "reason": "Called read-only via xous-api-trng; HealthStats/ErrorStats unimplemented!() panic excluded (R-06)" },
+    { "block": "glitch/ECC/mesh", "status": "NOT USED", "ledger_id": "NONE", "reason": "No user-callable glitch/mesh alarm service or board test harness" },
+    { "block": "keystore", "status": "USED (BOARD-TESTED v0.2)", "ledger_id": "C-A", "reason": "Per-PID AppKey seeds in RRAM slots 132..135; PID 9 denied in v0.2 probe (S_RC re-probe NOT-RUN)" },
+    { "block": "OWC", "status": "USED (BOARD-TESTED v0.2)", "ledger_id": "C-A", "reason": "Slot 128 monotonic epoch counter + read-only PostureV1 OWC sampling (GetOneWayCounter OWC_MAGIC_GET)" },
+    { "block": "MMU", "status": "USED (BOARD-TESTED v0.2)", "ledger_id": "C-C", "reason": "Sv32 process memory isolation + VirtToPhys (v2p) syscall support for DMA fence smoke" },
+    { "block": "USB", "status": "USED (BOARD-TESTED v0.2)", "ledger_id": "C-A", "reason": "usb-bao1x generic-hid 64-byte framed HID transport claimed by hostlink (PID 9)" },
+    { "block": "I2C", "status": "BOARD-TESTED", "ledger_id": "C-E", "reason": "bao1x-i2c PID==8 gate & SH1106 PB11/PB12 0x3c 41/41 ACK HELLO WORLD! verified on silicon (05-oled-hello-world.log)" },
+    { "block": "captouch", "status": "NOT-RUN", "ledger_id": "C-D", "reason": "PB1 capacitive touch scaffolded in smoke bio-panel; board run NOT-RUN (T2.11 uses Option b limit)" },
+    { "block": "IRIS", "status": "NOT USED", "ledger_id": "NONE", "reason": "Camera/IRIS peripheral absent/unused on Dabao target" }
+  ],
+  "acl_matrix": [
+    { "service": "keystore", "op": "AppKey (Get/Store/Exists/Delete)", "pid_1_to_7": "ALLOWED (own slot)", "pid_8": "ALLOWED (own slot)", "pid_9_10_none_S": "ALLOWED own slot ONLY (slot 132..135 DENIED)", "pid_9_10_none_C": "ALLOWED ALL (insecure-open-appkeys)" },
+    { "service": "keystore", "op": "GetOneWayCounter / IsDeveloper", "pid_1_to_7": "ALLOWED (read-only)", "pid_8": "ALLOWED (read-only)", "pid_9_10_none_S": "ALLOWED (read-only)", "pid_9_10_none_C": "ALLOWED (read-only)" },
+    { "service": "keystore", "op": "IncOneWayCounter", "pid_1_to_7": "ALLOWED", "pid_8": "ALLOWED (OWC 128)", "pid_9_10_none_S": "DENIED for slot >= 128 (server.rs:131-139); own system slot only", "pid_9_10_none_C": "ALLOWED" },
+    { "service": "bao1x-i2c", "op": "Transaction / UpdatePerclk", "pid_1_to_7": "DENIED (PID != 8)", "pid_8": "ALLOWED (PID == 8)", "pid_9_10_none_S": "DENIED (PID != 8)", "pid_9_10_none_C": "ALLOWED (insecure-open-i2c)" },
+    { "service": "bao1x-hal", "op": "ConfigureIox / SetGpioBank (PB11, PB12)", "pid_1_to_7": "ALLOWED (PID <= 8)", "pid_8": "ALLOWED (PID <= 8)", "pid_9_10_none_S": "DENIED (PID > 8 / None)", "pid_9_10_none_C": "ALLOWED (insecure-open-i2c)" },
+    { "service": "bao1x-hal", "op": "ConfigureBio", "pid_1_to_7": "ALLOWED (PID <= 8)", "pid_8": "ALLOWED (PID <= 8)", "pid_9_10_none_S": "DENIED (PID > 8 / None)", "pid_9_10_none_C": "ALLOWED (insecure-open-i2c)" },
+    { "service": "bao1x-hal", "op": "ConfigureUdmaClock / PeriphReset", "pid_1_to_7": "ALLOWED", "pid_8": "ALLOWED", "pid_9_10_none_S": "UNGATED (DoS risk only)", "pid_9_10_none_C": "ALLOWED" },
+    { "service": "bao1x-bio", "op": "All 23 BioOp variants (bio_caller_allowed)", "pid_1_to_7": "ALLOWED (PID <= 8)", "pid_8": "ALLOWED (PID <= 8)", "pid_9_10_none_S": "DENIED (deny_bio_op)", "pid_9_10_none_C": "ALLOWED (insecure-open-bio)" },
+    { "service": "bao1x-trng", "op": "GetTrng / FillTrng", "pid_1_to_7": "ALLOWED", "pid_8": "ALLOWED", "pid_9_10_none_S": "ALLOWED", "pid_9_10_none_C": "ALLOWED" },
+    { "service": "bao1x-trng", "op": "HealthStats / ErrorStats", "pid_1_to_7": "PANICS (R-06)", "pid_8": "PANICS (R-06)", "pid_9_10_none_S": "PANICS (R-06)", "pid_9_10_none_C": "PANICS (R-06)" },
+    { "service": "usb-bao1x", "op": "U2fRxDeferred / U2fTx", "pid_1_to_7": "DENIED after PID 9 TOFU", "pid_8": "DENIED after PID 9 TOFU", "pid_9_10_none_S": "PID 9 locks TOFU; others DENIED", "pid_9_10_none_C": "First caller locks TOFU" }
+  ]
+}

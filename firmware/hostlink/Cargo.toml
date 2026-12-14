@@ -1,0 +1,28 @@
+[package]
+name = "hostlink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log = "0.4"
+xous = "0.9.71"
+xous-ipc = "0.10.11"
+log-server = { package = "xous-api-log", version = "0.1.70" }
+xous-names = { package = "xous-api-names", version = "0.9.72" }
+
+[features]
+default = []
+# D8/F11 diagnostic test ONLY: probes whether hostlink can read keystore slot 132 or ordererd canary RAM.
+hostile-probe = []
+# F11 positive control ONLY: reads canary over deliberately shared MemoryRange IPC.
+shared-canary-control = []
+
+[target.'cfg(target_os = "xous")'.dependencies]
+utralib = { version = "0.1.27", default-features = false, features = ["bao1x"] }
+bao1x-api = { path = "../../../xous-core/libs/bao1x-api", default-features = false, features = ["derive-rkyv", "std"] }
+bao1x-hal = { path = "../../../xous-core/libs/bao1x-hal", features = ["board-dabao"] }
+usb-bao1x = { path = "../../../xous-core/services/usb-bao1x", default-features = false, features = ["generic-hid", "board-dabao"] }
+ticktimer = { package = "xous-api-ticktimer", version = "0.9.71" }
+keystore-api = { path = "../../../xous-core/libs/keystore-api", features = ["gen2", "app-keys"] }
+num-traits = { version = "0.2", default-features = false }

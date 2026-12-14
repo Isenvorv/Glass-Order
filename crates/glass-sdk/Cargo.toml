@@ -1,0 +1,11 @@
+[package]
+name = "glass-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glass-proto = { path = "../glass-proto" }
+glass-model = { path = "../glass-model" }
+serde = { workspace = true, features = ["derive"] }
+hex = { workspace = true }

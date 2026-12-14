@@ -1,0 +1,567 @@
+diff --git a/libs/bao1x-api/src/lib.rs b/libs/bao1x-api/src/lib.rs
+index 8c738d9db..8c2e208a2 100644
+--- a/libs/bao1x-api/src/lib.rs
++++ b/libs/bao1x-api/src/lib.rs
+@@ -57,6 +57,9 @@ pub const SERVER_NAME_BAO1X_HAL: &str = "_bao1x-SoC HAL_";
+ pub const SERVER_NAME_BAO1X_OTHERS: &str = "_HAL-everthing-else_";
+ pub const SERVER_NAME_BAO1X_I2C: &str = "_bao1x-i2c_";
+ 
++/// Single shared process ID for `ordererd` (kernel + init occupy PIDs 1..7; apps follow).
++pub const GLASS_ORDERER_PID: u32 = 8;
++
+ /// Number of boots to trigger the 'audit' command. It's set to be bigger than 1, because
+ /// the chip tester may power cycle the chip during the provisioning process before the
+ /// log can be displayed. Once we have seen the actual chip tester infrastructure working,
+diff --git a/services/bao1x-hal-service/Cargo.toml b/services/bao1x-hal-service/Cargo.toml
+index 59b86c8af..7b5424ab8 100644
+--- a/services/bao1x-hal-service/Cargo.toml
++++ b/services/bao1x-hal-service/Cargo.toml
+@@ -51,6 +51,8 @@ bmp180 = ["bao1x-hal/bmp180"]
+ board-baosec = ["bao1x-hal/board-baosec"]
+ board-baosor = ["bao1x-hal/board-baosor"]
+ board-dabao = ["bao1x-hal/board-dabao"]
++# B2 negative control ONLY: disables Dabao caller-PID restriction on _bao1x-i2c_.
++insecure-open-i2c = []
+ 
+ accel-kbd = []
+ oem-baosec-lite = ["bao1x-hal/oem-baosec-lite"]
+diff --git a/services/bao1x-hal-service/src/main.rs b/services/bao1x-hal-service/src/main.rs
+index 96ecafd97..ffd6c01e8 100644
+--- a/services/bao1x-hal-service/src/main.rs
++++ b/services/bao1x-hal-service/src/main.rs
+@@ -356,12 +356,27 @@ fn main() {
+                     }
+                 }
+                 HalOpcode::ConfigureIox => {
++                    let caller_pid = msg_opt.as_ref().unwrap().sender.pid().map(|p| p.get() as u32);
+                     let buf = unsafe {
+                         xous_ipc::Buffer::from_memory_message(
+                             msg_opt.as_mut().unwrap().body.memory_message().unwrap(),
+                         )
+                     };
+                     let config = buf.to_original::<IoxConfigMessage, _>().unwrap();
++                    #[cfg(feature = "board-dabao")]
++                    let pb_i2c_protected = matches!(config.port, IoxPort::PB) && (config.pin == 11 || config.pin == 12);
++                    #[cfg(not(feature = "board-dabao"))]
++                    let pb_i2c_protected = false;
++                    #[cfg(feature = "board-dabao")]
++                    let iox_allowed = cfg!(feature = "insecure-open-i2c")
++                        || !pb_i2c_protected
++                        || caller_pid.map(|p| p <= bao1x_api::GLASS_ORDERER_PID).unwrap_or(false);
++                    #[cfg(not(feature = "board-dabao"))]
++                    let iox_allowed = true;
++                    if !iox_allowed {
++                        log::warn!("hal: denied ConfigureIox PB{} from PID {:?}", config.pin, caller_pid);
++                        continue;
++                    }
+                     if let Some(f) = config.function {
+                         iox.set_alternate_function(config.port, config.pin, f);
+                     }
+@@ -532,10 +547,25 @@ fn main() {
+                     }
+                 }
+                 HalOpcode::SetGpioBank => {
++                    let caller_pid = msg_opt.as_ref().unwrap().sender.pid().map(|p| p.get() as u32);
+                     if let Some(scalar) = msg_opt.as_mut().unwrap().body.scalar_message() {
+                         let port: IoxPort = num_traits::FromPrimitive::from_usize(scalar.arg1).unwrap();
+                         let value = scalar.arg2 as u16;
+                         let bitmask = scalar.arg3 as u16;
++                        #[cfg(feature = "board-dabao")]
++                        let pb_i2c_mask = matches!(port, IoxPort::PB) && (bitmask & ((1 << 11) | (1 << 12))) != 0;
++                        #[cfg(not(feature = "board-dabao"))]
++                        let pb_i2c_mask = false;
++                        #[cfg(feature = "board-dabao")]
++                        let gpio_allowed = cfg!(feature = "insecure-open-i2c")
++                            || !pb_i2c_mask
++                            || caller_pid.map(|p| p <= bao1x_api::GLASS_ORDERER_PID).unwrap_or(false);
++                        #[cfg(not(feature = "board-dabao"))]
++                        let gpio_allowed = true;
++                        if !gpio_allowed {
++                            log::warn!("hal: denied SetGpioBank PB mask=0x{:x} from PID {:?}", bitmask, caller_pid);
++                            continue;
++                        }
+                         iox.set_gpio_bank(port, value, bitmask);
+                     }
+                 }
+@@ -546,7 +576,18 @@ fn main() {
+                     }
+                 }
+                 HalOpcode::ConfigureBio => {
++                    let caller_pid = msg_opt.as_ref().unwrap().sender.pid().map(|p| p.get() as u32);
++                    #[cfg(feature = "board-dabao")]
++                    let bio_allowed = cfg!(feature = "insecure-open-i2c")
++                        || caller_pid.map(|p| p <= bao1x_api::GLASS_ORDERER_PID).unwrap_or(false);
++                    #[cfg(not(feature = "board-dabao"))]
++                    let bio_allowed = true;
+                     if let Some(scalar) = msg_opt.as_mut().unwrap().body.scalar_message_mut() {
++                        if !bio_allowed {
++                            log::warn!("hal: denied ConfigureBio from PID {:?}", caller_pid);
++                            scalar.arg2 = 0;
++                            continue;
++                        }
+                         if scalar.arg3 == 0 {
+                             let port: IoxPort = num_traits::FromPrimitive::from_usize(scalar.arg1).unwrap();
+                             let pin = scalar.arg2 as u8;
+diff --git a/services/bao1x-hal-service/src/servers/bio.rs b/services/bao1x-hal-service/src/servers/bio.rs
+index e64806d9e..7dfba7026 100644
+--- a/services/bao1x-hal-service/src/servers/bio.rs
++++ b/services/bao1x-hal-service/src/servers/bio.rs
+@@ -8,6 +8,95 @@ pub fn start_bio_service() {
+     });
+ }
+ 
++/// Default-deny predicate for every BioOp IPC handler on Dabao:
++/// allows kernel/system services and ordererd (PID <= GLASS_ORDERER_PID = 8),
++/// denies PID > 8 or None unless `insecure-open-i2c` (control builds only) is active.
++#[inline]
++pub fn bio_caller_allowed(pid: Option<u32>, open_feature: bool) -> bool {
++    #[cfg(feature = "board-dabao")]
++    {
++        open_feature || pid.map(|p| p <= bao1x_api::GLASS_ORDERER_PID).unwrap_or(false)
++    }
++    #[cfg(not(feature = "board-dabao"))]
++    {
++        let _ = (pid, open_feature);
++        true
++    }
++}
++
++fn deny_bio_op(opcode: BioOp, msg: &mut xous::MessageEnvelope, caller_pid: Option<u32>) {
++    log::warn!("bio: denied {:?} from PID {:?}", opcode, caller_pid);
++    match opcode {
++        BioOp::InitCore => {
++            if let Some(mm) = msg.body.memory_message_mut() {
++                let mut buf = unsafe { xous_ipc::Buffer::from_memory_message_mut(mm) };
++                if let Ok(mut config) = buf.to_original::<CoreInitRkyv, _>() {
++                    config.actual_freq = None;
++                    config.result = BioError::ResourceInUse;
++                    let _ = buf.replace(config);
++                }
++            }
++        }
++        BioOp::ClaimResources | BioOp::CheckResources => {
++            if let Some(mm) = msg.body.memory_message_mut() {
++                let mut buf = unsafe { xous_ipc::Buffer::from_memory_message_mut(mm) };
++                if let Ok(mut request) = buf.to_original::<ClaimResourcesRequest, _>() {
++                    request.grant = None;
++                    request.error = ResourceError::InternalError;
++                    let _ = buf.replace(request);
++                }
++            }
++        }
++        BioOp::CheckResourcesBatch => {
++            if let Some(mm) = msg.body.memory_message_mut() {
++                let mut buf = unsafe { xous_ipc::Buffer::from_memory_message_mut(mm) };
++                if let Ok(mut request) = buf.to_original::<CheckResourcesBatchRequest, _>() {
++                    request.error = ResourceError::InternalError;
++                    let _ = buf.replace(request);
++                }
++            }
++        }
++        BioOp::ClaimDynamicPin | BioOp::ReleaseDynamicPin => {
++            if let Some(mm) = msg.body.memory_message_mut() {
++                let mut buf = unsafe { xous_ipc::Buffer::from_memory_message_mut(mm) };
++                if let Ok(mut request) = buf.to_original::<DynamicPinRequest, _>() {
++                    request.error = ResourceError::InternalError;
++                    let _ = buf.replace(request);
++                }
++            }
++        }
++        BioOp::ResourceAvailability => {
++            if let Some(mm) = msg.body.memory_message_mut() {
++                let mut buf = unsafe { xous_ipc::Buffer::from_memory_message_mut(mm) };
++                if let Ok(mut response) = buf.to_original::<ResourceAvailabilityResponse, _>() {
++                    response.availability = Default::default();
++                    let _ = buf.replace(response);
++                }
++            }
++        }
++        BioOp::GetCoreHandle => {
++            if let Some(scalar) = msg.body.scalar_message_mut() {
++                scalar.arg1 = 0;
++            }
++        }
++        BioOp::GetCoreFreq => {
++            if let Some(scalar) = msg.body.scalar_message_mut() {
++                scalar.arg2 = 0;
++            }
++        }
++        BioOp::ReleaseResources => {
++            if let Some(scalar) = msg.body.scalar_message_mut() {
++                scalar.arg1 = 1;
++            }
++        }
++        _ => {
++            if let Some(scalar) = msg.body.scalar_message_mut() {
++                scalar.arg1 = 0;
++            }
++        }
++    }
++}
++
+ fn bio_service() {
+     let xns = xous_names::XousNames::new().unwrap();
+     // claim the server name
+@@ -28,6 +117,11 @@ fn bio_service() {
+             num_traits::FromPrimitive::from_usize(msg.body.id()).unwrap_or(BioOp::InvalidCall)
+         };
+         log::debug!("{:?}", opcode);
++        let caller_pid = msg_opt.as_ref().unwrap().sender.pid().map(|p| p.get() as u32);
++        if !bio_caller_allowed(caller_pid, cfg!(feature = "insecure-open-i2c")) {
++            deny_bio_op(opcode, msg_opt.as_mut().unwrap(), caller_pid);
++            continue;
++        }
+         match opcode {
+             BioOp::InitCore => {
+                 let mut buf = unsafe {
+@@ -317,7 +411,7 @@ fn bio_service() {
+                 buf.replace(request).unwrap();
+             }
+ 
+-            BioOp::InvalidCall => panic!("Invalid BioOp"),
++            BioOp::InvalidCall => log::warn!("bio: invalid BioOp from PID {:?}", caller_pid),
+         }
+     }
+ }
+@@ -614,3 +708,22 @@ impl Clone for ResourceTracker {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::bio_caller_allowed;
++
++    #[test]
++    fn bio_caller_allowed_pid_1_to_10_and_none() {
++        for pid in 1..=8 {
++            assert!(bio_caller_allowed(Some(pid), false), "pid {pid} must be allowed");
++            assert!(bio_caller_allowed(Some(pid), true), "pid {pid} must be allowed with open_feature");
++        }
++        for pid in 9..=10 {
++            assert!(!bio_caller_allowed(Some(pid), false), "pid {pid} must be denied");
++            assert!(bio_caller_allowed(Some(pid), true), "pid {pid} allowed with open_feature");
++        }
++        assert!(!bio_caller_allowed(None, false), "None pid must be denied");
++        assert!(bio_caller_allowed(None, true), "None pid allowed with open_feature");
++    }
++}
+diff --git a/services/bao1x-hal-service/src/servers/i2c.rs b/services/bao1x-hal-service/src/servers/i2c.rs
+index 3191ed792..87dcb1f53 100644
+--- a/services/bao1x-hal-service/src/servers/i2c.rs
++++ b/services/bao1x-hal-service/src/servers/i2c.rs
+@@ -62,9 +62,27 @@ fn i2c_service() -> ! {
+             I2cOpcode::Transaction =>
+             // there are no opcode types - this handles exactly one type of message, all others are ignored
+             {
++                let caller_pid = msg_opt.as_ref().unwrap().sender.pid().map(|p| p.get() as u32);
++                #[cfg(feature = "board-dabao")]
++                let i2c_allowed = cfg!(feature = "insecure-open-i2c")
++                    || caller_pid == Some(bao1x_api::GLASS_ORDERER_PID);
++                #[cfg(not(feature = "board-dabao"))]
++                let i2c_allowed = true;
++
+                 if let Some(msg) = msg_opt.as_mut().unwrap().body.memory_message_mut() {
+                     let mut buf = unsafe { xous_ipc::Buffer::from_memory_message_mut(msg) };
+-                    let mut list = buf.to_original::<I2cTransactions, _>().expect("I2c message format error");
++                    let Ok(mut list) = buf.to_original::<I2cTransactions, _>() else {
++                        log::warn!("i2c: malformed transaction buffer from PID {:?}", caller_pid);
++                        continue;
++                    };
++                    if !i2c_allowed {
++                        log::warn!("i2c: denied I2cOpcode::Transaction from PID {:?}", caller_pid);
++                        for transaction in list.transactions.iter_mut() {
++                            transaction.result = I2cResult::InternalError;
++                        }
++                        let _ = buf.replace(list);
++                        continue;
++                    }
+                     for transaction in list.transactions.iter_mut() {
+                         match transaction.i2c_type {
+                             I2cTransactionType::Write => {
+@@ -90,13 +108,21 @@ fn i2c_service() -> ! {
+                             }
+                         }
+                     }
+-                    buf.replace(list).expect("I2c message format error");
++                    let _ = buf.replace(list);
+                 }
+             }
+             I2cOpcode::UpdatePerclk => {
+-                if let Some(scalar) = msg_opt.as_mut().unwrap().body.scalar_message_mut() {
+-                    let new_perclk = scalar.arg1 as u32;
+-                    i2c.update_perclk(new_perclk);
++                let caller_pid = msg_opt.as_ref().unwrap().sender.pid().map(|p| p.get() as u32);
++                #[cfg(feature = "board-dabao")]
++                let i2c_allowed = cfg!(feature = "insecure-open-i2c")
++                    || caller_pid == Some(bao1x_api::GLASS_ORDERER_PID);
++                #[cfg(not(feature = "board-dabao"))]
++                let i2c_allowed = true;
++                if i2c_allowed {
++                    if let Some(scalar) = msg_opt.as_mut().unwrap().body.scalar_message_mut() {
++                        let new_perclk = scalar.arg1 as u32;
++                        i2c.update_perclk(new_perclk);
++                    }
+                 }
+             }
+             I2cOpcode::InvalidCall => {
+diff --git a/services/bao1x-hal-service/src/servers/trng.rs b/services/bao1x-hal-service/src/servers/trng.rs
+index 0fc570795..664a11a7b 100644
+--- a/services/bao1x-hal-service/src/servers/trng.rs
++++ b/services/bao1x-hal-service/src/servers/trng.rs
+@@ -130,13 +130,16 @@ fn trng_service() -> ! {
+                 do_hook(hookdata, &mut error_cb_conns);
+             }
+             Some(api::Opcode::ErrorNotification) => {
+-                unimplemented!()
++                log::warn!("trng: ErrorNotification unsupported on board-dabao");
++                if msg.body.is_blocking() {
++                    let _ = xous::return_scalar(msg.sender, 1);
++                }
+             }
+             Some(api::Opcode::HealthStats) => {
+-                unimplemented!()
++                log::warn!("trng: HealthStats unsupported on board-dabao (software ChaCha8 DRBG; see raw-trng)");
+             }
+             Some(api::Opcode::ErrorStats) => {
+-                unimplemented!()
++                log::warn!("trng: ErrorStats unsupported on board-dabao (software ChaCha8 DRBG; see raw-trng)");
+             }
+             Some(api::Opcode::FillTrng) => {
+                 let mm = msg.body.memory_message_mut().unwrap();
+diff --git a/services/keystore/Cargo.toml b/services/keystore/Cargo.toml
+index e724ad1f5..0c06b7910 100644
+--- a/services/keystore/Cargo.toml
++++ b/services/keystore/Cargo.toml
+@@ -96,6 +96,7 @@ owc-inc = ["keystore-api/owc-inc"]
+ # feature off if it's not actively being used by the target application, as it reduces the
+ # potential attack surface exposed by the keystore server.
+ app-keys = ["keystore-api/app-keys"]
++insecure-open-appkeys = []
+ 
+ # feature to enable backward compatibility with older units, before the swap slot switch happened
+ # in like a year this flag could be deprecated, but also, it's coded with fairly safe assumptions
+diff --git a/services/keystore/src/platform/baosec/server.rs b/services/keystore/src/platform/baosec/server.rs
+index 9140ef8d9..e375360a9 100644
+--- a/services/keystore/src/platform/baosec/server.rs
++++ b/services/keystore/src/platform/baosec/server.rs
+@@ -128,10 +128,14 @@ pub fn keystore(sid: SID) -> ! {
+             }
+             Opcode::IncOneWayCounter => {
+                 if let Some(scalar) = msg.body.scalar_message_mut() {
++                    let caller_pid = msg.sender.pid().map(|p| p.get() as u32);
++                    let glass_pid_ok = cfg!(feature = "insecure-open-appkeys")
++                        || scalar.arg1 < APP_OWC_BEGIN
++                        || caller_pid == Some(bao1x_api::GLASS_ORDERER_PID);
+                     if [scalar.arg2, scalar.arg3, scalar.arg4] == OWC_MAGIC_INC
+                         && scalar.arg1 < MAX_ONEWAY_COUNTERS
+                     {
+-                        if !cfg!(feature = "owc-inc") && scalar.arg1 < APP_OWC_BEGIN {
++                        if (!cfg!(feature = "owc-inc") && scalar.arg1 < APP_OWC_BEGIN) || !glass_pid_ok {
+                             scalar.arg1 = OneWayErr::OutOfBounds.to_usize().unwrap();
+                         } else {
+                             match unsafe { store.owc.inc(scalar.arg1) } {
+@@ -165,13 +169,24 @@ pub fn keystore(sid: SID) -> ! {
+             }
+             #[cfg(feature = "app-keys")]
+             Opcode::AppKeyOp => {
++                let caller_pid = msg.sender.pid().map(|p| p.get() as u32);
+                 if let Some(mem) = msg.body.memory_message_mut() {
+                     let mut buffer = unsafe { Buffer::from_memory_message_mut(mem) };
+                     // as_flat saves a copy step, but we have to deserialize some enums manually
+-                    let mut app_key = buffer.to_original::<AppKey, _>().unwrap();
++                    let Ok(mut app_key) = buffer.to_original::<AppKey, _>() else {
++                        log::warn!("keystore: malformed AppKeyOp buffer from PID {:?}", caller_pid);
++                        let _ = buffer.replace(AppKey::InternalError);
++                        continue;
++                    };
+                     match app_key {
+                         AppKey::ReadRequest { guard, index } => {
+-                            if guard != APPKEY_GUARD {
++                            if !cfg!(feature = "insecure-open-appkeys")
++                                && index >= 132
++                                && caller_pid != Some(bao1x_api::GLASS_ORDERER_PID)
++                            {
++                                log::warn!("keystore: denied AppKeyOp read index {} from PID {:?}", index, caller_pid);
++                                app_key = AppKey::AccessDenied;
++                            } else if guard != APPKEY_GUARD {
+                                 app_key = AppKey::InternalError;
+                             } else {
+                                 match store.read_app_key(index) {
+@@ -182,7 +197,13 @@ pub fn keystore(sid: SID) -> ! {
+                             }
+                         }
+                         AppKey::Write { guard, index, data } => {
+-                            if guard != APPKEY_GUARD {
++                            if !cfg!(feature = "insecure-open-appkeys")
++                                && index >= 132
++                                && caller_pid != Some(bao1x_api::GLASS_ORDERER_PID)
++                            {
++                                log::warn!("keystore: denied AppKeyOp write index {} from PID {:?}", index, caller_pid);
++                                app_key = AppKey::AccessDenied;
++                            } else if guard != APPKEY_GUARD {
+                                 app_key = AppKey::InternalError
+                             } else {
+                                 match store.write_app_key(&mut rram, index, data) {
+@@ -195,14 +216,17 @@ pub fn keystore(sid: SID) -> ! {
+                         }
+                         _ => app_key = AppKey::InternalError,
+                     }
+-                    buffer.replace(app_key).unwrap();
++                    let _ = buffer.replace(app_key);
+                 }
+             }
+             #[cfg(feature = "swap")]
+             Opcode::EnsureSwapEncryption => {
+                 if let Some(mem) = msg.body.memory_message() {
+                     let buffer = unsafe { Buffer::from_memory_message(mem) };
+-                    let swap_call = buffer.to_original::<SwapEncryptCall, _>().unwrap();
++                    let Ok(swap_call) = buffer.to_original::<SwapEncryptCall, _>() else {
++                        log::warn!("keystore: malformed SwapEncryptCall buffer");
++                        continue;
++                    };
+                     if let Ok(cid) = xns.request_connection_blocking(&swap_call.status_server) {
+                         #[cfg(feature = "legacy-swap-key")]
+                         let key = store.get_swap_key(&mut rram);
+diff --git a/services/usb-bao1x/src/hw.rs b/services/usb-bao1x/src/hw.rs
+index db30976ed..85c402222 100644
+--- a/services/usb-bao1x/src/hw.rs
++++ b/services/usb-bao1x/src/hw.rs
+@@ -476,18 +476,36 @@ pub(crate) fn composite_handler(_irq_no: usize, arg: *mut usize) {
+         if usb.csr.rf(IMAN_IE) != 0 {
+             usb.csr.wo(IMAN, usb.csr.ms(IMAN_IE, 1) | usb.csr.ms(IMAN_IP, 1));
+         }
+-    } else if (pending & SW_IRQ_MASK) != 0 {
++        // Flush any queued HID IN report once endpoint buffer space reopens.
++        if !usb.fido_tx_queue.borrow().is_empty() {
++            let composite = usb.class.borrow_mut();
++            let u2f = composite.device::<RawFido<'_, _>, _>();
++            while let Some(u2f_msg) = usb.fido_tx_queue.borrow_mut().pop_front() {
++                match u2f.write_report(&u2f_msg) {
++                    Ok(()) => {}
++                    Err(xous_usb_hid::UsbHidError::WouldBlock) => {
++                        usb.fido_tx_queue.borrow_mut().push_front(u2f_msg);
++                        break;
++                    }
++                    Err(_) => break,
++                }
++            }
++        }
++    }
++    if (pending & SW_IRQ_MASK) != 0 {
+         let composite = usb.class.borrow_mut();
+         match usb.irq_req.take() {
+             Some(UsbIrqReq::FidoTx) => {
+                 let u2f = composite.device::<RawFido<'_, _>, _>();
+-                // you know, I'm not 100% sure we *can* write multiple reports without taking
+-                // another interrupt. But, in practice, we /should/ only ever get one event
+-                // and the VecDequeue structure lays the ground work to extend this to something
+-                // more flexible if we decide we need to handle multiple Tx queued events in a single
+-                // IRQ trigger.
+                 while let Some(u2f_msg) = usb.fido_tx_queue.borrow_mut().pop_front() {
+-                    u2f.write_report(&u2f_msg).ok();
++                    match u2f.write_report(&u2f_msg) {
++                        Ok(()) => {}
++                        Err(xous_usb_hid::UsbHidError::WouldBlock) => {
++                            usb.fido_tx_queue.borrow_mut().push_front(u2f_msg);
++                            break;
++                        }
++                        Err(_) => break,
++                    }
+                 }
+                 usb.irq_serviced.store(true, Ordering::SeqCst);
+             }
+diff --git a/xtask/src/builder.rs b/xtask/src/builder.rs
+index aea326698..105d47008 100644
+--- a/xtask/src/builder.rs
++++ b/xtask/src/builder.rs
+@@ -1015,8 +1015,14 @@ impl Builder {
+                 self.target.as_ref().expect("target"),
+                 self.stream.as_str()
+             );
++            let svd_spec_pkg_path = format!(
++                "target/{}/{}/build/utralib/SVD_PATH",
++                self.target.as_ref().expect("target"),
++                self.stream.as_str()
++            );
+             if self.change_target {
+                 std::fs::remove_file(&svd_spec_path).ok(); // don't fail if the file does not exist
++                std::fs::remove_file(&svd_spec_pkg_path).ok();
+             }
+             let is_bao = if self.utra_target == "bao1x" { "--bao1x" } else { "" };
+ 
+@@ -1218,7 +1224,15 @@ impl Builder {
+             }
+ 
+             // ---------- extract SVD file path, as computed by utralib ----------
+-            let mut svd_spec_file = OpenOptions::new().read(true).open(svd_spec_path)?;
++            // Cargo >= 1.100 nests OUT_DIR under target/<triple>/<stream>/build/<pkg>/<hash>/out,
++            // so utralib writes ../../SVD_PATH to build/utralib/SVD_PATH instead of build/SVD_PATH.
++            let build_dir = format!(
++                "target/{}/{}/build",
++                self.target.as_ref().expect("target"),
++                self.stream.as_str()
++            );
++            let resolved_svd_path = resolve_svd_path_in_build_dir(Path::new(&build_dir));
++            let mut svd_spec_file = OpenOptions::new().read(true).open(&resolved_svd_path)?;
+             let mut svd_path_str = String::new();
+             svd_spec_file.read_to_string(&mut svd_path_str)?;
+             let mut svd_paths = Vec::new();
+@@ -1748,3 +1762,57 @@ pub fn search_in_file(filename: &str, search: &str) -> io::Result<bool> {
+     }
+     Ok(false)
+ }
++
++pub(crate) fn resolve_svd_path_in_build_dir(build_dir: &Path) -> PathBuf {
++    let legacy = build_dir.join("SVD_PATH");
++    if legacy.exists() {
++        return legacy;
++    }
++    let pkg = build_dir.join("utralib").join("SVD_PATH");
++    if pkg.exists() {
++        return pkg;
++    }
++    if let Ok(entries) = std::fs::read_dir(build_dir) {
++        let mut candidates: Vec<_> = entries
++            .flatten()
++            .map(|e| e.path().join("SVD_PATH"))
++            .filter(|p| p.exists())
++            .collect();
++        candidates.sort();
++        if let Some(first) = candidates.into_iter().next() {
++            return first;
++        }
++    }
++    legacy
++}
++
++#[cfg(test)]
++mod tests {
++    use super::resolve_svd_path_in_build_dir;
++
++    #[test]
++    fn resolve_svd_path_supports_legacy_and_cargo_1100_layout() {
++        let tmp = tempfile::tempdir().expect("tempdir");
++        let build_dir = tmp.path().join("build");
++        std::fs::create_dir_all(build_dir.join("utralib")).unwrap();
++        std::fs::create_dir_all(build_dir.join("other-pkg")).unwrap();
++
++        // When nothing exists, falls back to build/SVD_PATH
++        assert_eq!(resolve_svd_path_in_build_dir(&build_dir), build_dir.join("SVD_PATH"));
++
++        // Cargo >= 1.100 nested layout: build/<pkg>/SVD_PATH
++        let other = build_dir.join("other-pkg").join("SVD_PATH");
++        std::fs::write(&other, "other.svd").unwrap();
++        assert_eq!(resolve_svd_path_in_build_dir(&build_dir), other);
++
++        // Prefers build/utralib/SVD_PATH over generic package fallback
++        let utra = build_dir.join("utralib").join("SVD_PATH");
++        std::fs::write(&utra, "utralib/bao1x/core.svd").unwrap();
++        assert_eq!(resolve_svd_path_in_build_dir(&build_dir), utra);
++
++        // Prefers legacy build/SVD_PATH when present
++        let legacy = build_dir.join("SVD_PATH");
++        std::fs::write(&legacy, "legacy.svd").unwrap();
++        assert_eq!(resolve_svd_path_in_build_dir(&build_dir), legacy);
++    }
++}

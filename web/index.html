@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'" />
+  <title>Glass Order — The Honesty Machine</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div>
+        <h1>Glass Order <span style="font-weight:400;color:var(--muted)">— The Honesty Machine</span></h1>
+        <div class="sub">A shared notebook where skipping, reordering, or rewinding notes leaves a ticket anyone can check.</div>
+      </div>
+    </div>
+    <div class="badges">
+      <span id="mode-badge" class="mode-badge mode-SIMULATED">SIMULATED</span>
+      <button id="mode-toggle-btn" class="hidden" title="Switch between the Live Dabao Board and the playable browser simulation">Try Playable Toy</button>
+      <span class="pill">Device <strong id="fp-pill">loading...</strong></span>
+      <span class="pill">Budget <strong id="cap-pill">-- / 82</strong></span>
+      <span class="pill shame">Attacks caught <strong id="shame-pill">0</strong></span>
+      <button id="sound-toggle" title="Wax-seal sound effect (off by default)">Sound: OFF</button>
+      <button id="motion-toggle" title="Toggle reduced motion">Motion: AUTO</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="judge-banner" class="judge-banner hidden">
+      <div>
+        <strong>Judge Walkthrough Mode (?judge=1)</strong>
+        <div id="judge-caption" style="font-size:0.86rem;color:var(--muted)">Starting 3-minute guided tour...</div>
+      </div>
+      <button id="judge-stop">Exit Tour</button>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-screen="tour">1. 90-Second Tour</button>
+      <button class="tab-btn" data-screen="playground">2. Playground</button>
+      <button class="tab-btn" data-screen="verify">3. Prove It Yourself</button>
+      <button class="tab-btn" data-screen="chip">4. Under the Hood</button>
+      <button class="tab-btn" data-screen="problems">5. Problems (The Edge)</button>
+      <button class="tab-btn" data-screen="guided">6. Guided Run (Ledger)</button>
+    </nav>
+
+    <!-- Screen 1: Skippable 90-second tour -->
+    <section id="screen-tour" class="screen active">
+      <div class="card box-glass">
+        <h2>The glass vending machine for sealed notes</h2>
+        <p>
+          Imagine a notebook shop where <strong>Mallory</strong> runs the counter. Alice, Bob, and Carol drop sealed envelopes into a clear glass slot.
+          Mallory cannot read them yet — the transparent ordering box checks that each note is signed, stamps a numbered <strong>ticket</strong> (<abbr title="A signed cryptographic promise proving your exact encrypted note entered this epoch at a numbered spot.">receipt</abbr>),
+          and locks in a secret coin flip (<abbr title="A random 32-byte number committed by hash when the round opens and revealed only when the round closes.">beacon</abbr>) before closing time.
+        </p>
+        <p>
+          When the round (<abbr title="One numbered batch of notes with an Opening statement, numbered receipts, and a final Closing statement.">epoch</abbr>) closes, the box spills the sealed dice, shuffles everyone fairly, and prints the official order.
+          Mallory still has to copy that order into the final book — so if she skips Bob, swaps Alice backward, or sneaks in her own friend, her story stops matching the tickets.
+        </p>
+        <div class="btn-row">
+          <button id="tour-start-btn" class="primary">Open Playground (Run Live Demo)</button>
+          <button id="tour-autoplay-btn">Play Guided Attack Tour</button>
+          <a href="../docs/START-HERE.md" style="color:var(--accent);align-self:center;margin-left:8px;font-size:0.88rem">Read Beginner Guide</a>
+        </div>
+        <div class="limit-box" style="margin-top:12px">
+          <h4>Honest 1-line boundary before you click anything</h4>
+          <p style="margin:0;color:var(--muted)">
+            This machine turns censorship after acceptance into public evidence — it does <strong>not</strong> stop Mallory from throwing envelopes in the trash before they reach the slot, or pulling the power plug forever.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screen 2: Playground -->
+    <section id="screen-playground" class="screen">
+      <div id="live-hw-strip" class="card hw-strip">
+        <div class="hw-strip-text">
+          <strong id="hw-strip-title">Playable Toy Mode (Browser Simulation)</strong>
+          <div id="hw-strip-detail" class="hw-strip-detail">
+            Running locally in your browser. To drive the live Dabao silicon board, open the tokenized URL printed by <code>glassctl --hid --state-dir ... serve</code>.
+          </div>
+        </div>
+        <div class="btn-row hw-strip-actions">
+          <button id="btn-ping-board" class="hidden" title="Send ChallengeStatus to the live board (also refreshes the OLED)">Ping Live Board &amp; OLED</button>
+          <button id="btn-live-trap" class="hidden danger" title="Spawn a sacrificial PID 10+ probe inside Dabao to test Sv32 LoadPageFault + Keystore/I2C denial mid-epoch">Live Sv32 MMU Trap</button>
+          <button id="btn-export-latest" class="hidden" title="Fetch the latest closed epoch and its signed GO1 receipts from the board">Load Latest Board Epoch</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card box-glass">
+          <h2>The Clear Box (Order &amp; Receipt Engine)</h2>
+          <div style="font-size:0.85rem;color:var(--muted);margin-bottom:8px">
+            State: <strong id="box-state" style="color:var(--text)">Idle</strong> |
+            Epoch: <strong id="box-epoch" style="color:var(--text)">0</strong> |
+            Tickets: <strong id="box-count" style="color:var(--text)">0</strong>
+          </div>
+          <div id="dice-box" class="dice-box">Dice commitment: awaiting EpochOpen...</div>
+          <div class="btn-row">
+            <button id="btn-open" class="primary">Open Round</button>
+            <button id="btn-fill-sample">Drop Alice, Bob, Carol Notes</button>
+            <button id="btn-close" class="good" disabled>Close &amp; Roll Dice</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <select id="note-user" style="width:120px">
+              <option value="alice">Alice</option>
+              <option value="bob">Bob</option>
+              <option value="carol">Carol</option>
+              <option value="dave">Dave</option>
+            </select>
+            <input id="note-msg" placeholder="Short note (max 64 bytes)" value="coffee for bob" />
+            <button id="btn-send" disabled>Send</button>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:0.8rem;color:var(--muted);cursor:pointer">
+            <input id="chk-blackhole-usb" type="checkbox" style="width:auto" />
+            Blackhole USB Receipt (simulate evil host dropping receipt; recover via OLED GO1C QR)
+          </label>
+          <div id="ticket-queue" class="queue-list"></div>
+        </div>
+
+        <div class="card mallory-panel">
+          <h2>Mallory's Counter — "Be Naughty"</h2>
+          <p style="font-size:0.85rem;color:var(--muted);margin-top:0">
+            After the round closes, pick how Mallory copies the official order into the final ledger.
+            Then our <strong>single shared verifier</strong> (<code style="font-size:0.8em">glass_verify.mjs</code>) checks the book against your tickets!
+          </p>
+          <div class="btn-row">
+            <button id="atk-honest" class="good" disabled>Be Honest (Exact Copy)</button>
+            <button id="atk-omit" class="danger" disabled>Skip Bob's Note</button>
+            <button id="atk-inject" class="danger" disabled>Sneak Mallory In</button>
+            <button id="atk-reorder" class="danger" disabled>Swap Order #1 &harr; #2</button>
+            <button id="atk-rewind" class="danger">Rewind Time (Rollback)</button>
+          </div>
+          <div id="evil-secret-panel" class="btn-row hidden" style="border-top:1px dashed rgba(239,68,68,0.45);padding-top:8px">
+            <span style="font-size:0.78rem;color:#fca5a5;width:100%">Evil mode unlocked ("mallory"):</span>
+            <button id="atk-withhold" class="danger">Hide Close N &rarr; Open N+1</button>
+            <button id="atk-wrong-device" class="danger">Swap Impostor Keypair</button>
+          </div>
+          <div class="btn-row" style="margin-top:10px">
+            <button id="btn-download-bundle" disabled>Download Signed Evidence (.json)</button>
+            <a id="latest-ticket-link" class="pill hidden" target="_blank" style="color:var(--accent);text-decoration:none">Open GO1 Ticket Card &rarr;</a>
+          </div>
+          <div id="qr-card" class="qr-card hidden">
+            <canvas id="receipt-qr-canvas" class="qr-canvas" width="180" height="180"></canvas>
+            <div class="qr-meta">
+              <div class="qr-title">Scannable GO1 Receipt QR</div>
+              <div id="qr-caption" class="qr-caption">
+                Scan with your phone or open <code>receipt.html</code> to verify Ed25519 + pinned device_id offline.
+              </div>
+              <button id="btn-copy-token" type="button">Copy GO1 Token</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Gotcha Card -->
+      <div id="gotcha-card" class="gotcha hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div>
+            <span id="gotcha-code" class="pill">--</span>
+            <h3 id="gotcha-title" style="margin:6px 0 2px">--</h3>
+            <div id="gotcha-headline" style="color:var(--muted);font-size:0.9rem">--</div>
+          </div>
+        </div>
+        <p id="gotcha-plain" style="margin:10px 0 0;font-size:0.92rem"></p>
+        <div class="gotcha-split">
+          <div class="limit-box">
+            <h4>What this check actually proves</h4>
+            <ul id="gotcha-proves"></ul>
+          </div>
+          <div class="limit-box">
+            <h4>What this does NOT prove</h4>
+            <ul id="gotcha-limits"></ul>
+          </div>
+        </div>
+        <pre id="gotcha-raw" class="raw-log"></pre>
+      </div>
+    </section>
+
+    <!-- Screen 3: Prove It Yourself -->
+    <section id="screen-verify" class="screen">
+      <div class="card">
+        <h2>Prove It Yourself (Independent JS Verifier)</h2>
+        <p style="font-size:0.88rem;color:var(--muted)">
+          Paste a <code>GO1.&hellip;</code> receipt token (387 bytes) or drop an exported bundle JSON (e.g. from <code>evidence/valid</code> or <code>evidence/omission</code>). Runs completely inside your browser via <code>verifier/js/glass_verify.mjs</code>.
+        </p>
+        <div style="display:grid;gap:10px">
+          <textarea id="piy-token" class="mono" rows="3" placeholder="Paste GO1.... token here"></textarea>
+          <div class="btn-row">
+            <button id="piy-verify-token" class="primary">Verify Ticket</button>
+            <button id="piy-pin-fp">Pin Latest Fingerprint in Browser</button>
+            <button id="piy-load-valid">Load Valid Fixture</button>
+            <button id="piy-load-omission">Load Omission Fixture</button>
+            <button id="piy-load-withheld">Load Prev-Close-Missing Fixture</button>
+          </div>
+          <div>
+            <label style="font-size:0.84rem;color:var(--muted)">Or drop multiple bundle files (<code>device_public_key.json</code>, <code>epoch_open.json</code>, <code>accepted.json</code>, <code>close.json</code>, <code>executed_block.json</code>):</label>
+            <input id="piy-files" type="file" multiple />
+          </div>
+        </div>
+        <pre id="piy-output" class="raw-log" style="margin-top:12px">Awaiting ticket or fixture...</pre>
+      </div>
+    </section>
+
+    <!-- Screen 4: Under the Hood -->
+    <section id="screen-chip" class="screen">
+      <div class="card">
+        <h2>Under the Hood — Silicon Capabilities &amp; Honest Status</h2>
+        <p style="font-size:0.88rem;color:var(--muted)">
+          Every claim on this screen carries its real verification status today. Simulated runs NEVER claim hardware proof until executed on the Dabao Baochip-1x board.
+        </p>
+        <div class="chip-grid" id="chip-grid"></div>
+      </div>
+    </section>
+
+    <!-- Screen 5: Problems (Where the Box Ends) -->
+    <section id="screen-problems" class="screen">
+      <div class="card">
+        <h2>Six Problems Greater Than the Box</h2>
+        <p style="font-size:0.88rem;color:var(--muted)">
+          We set out to make censorship leave a receipt. Building it uncovered six structural edges where more cryptography inside the box only moves the trust boundary outward by one layer (see <code>PROBLEMS.md</code> and <code>glassctl problem &lt;name&gt;</code>).
+        </p>
+        <div class="chip-grid">
+          <div class="chip-card">
+            <strong>1. Silence</strong>
+            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">When a packet vanishes before USB, missing receipt == dead cable.</div>
+            <button id="prob-silence" class="danger">Simulate Drop Before Device</button>
+          </div>
+          <div class="chip-card">
+            <strong>2. Arrival</strong>
+            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Beacon shuffle equalizes post-arrival order, never host-picked delivery timing or epoch boundaries.</div>
+            <span class="status-chip status-EMULATED">CLI: glassctl demo roulette</span>
+          </div>
+          <div class="chip-card">
+            <strong>3. First Contact (TOFU Failing Case)</strong>
+            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Under TOFU, both real and evil emulators pass every signature check until an OLED breaks the tie.</div>
+            <button id="prob-evil-emu" class="danger">Run Two-Emulator TOFU vs Pin</button>
+          </div>
+          <div class="chip-card">
+            <strong>4. Time</strong>
+            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Superblock accumulated uptime closes the reboot-loop exploit, yet offline power-off gaps remain invisible to the chip.</div>
+            <button id="prob-reboot-time" class="danger">Run Reboot-Loop Max-Window Check</button>
+          </div>
+          <div class="chip-card">
+            <strong>5. Where the Open Ends</strong>
+            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Developer mode permits USB UF2 reflashes; closed pads &amp; foundry trust stay outside software proofs.</div>
+            <button id="prob-goto-chip">Inspect Silicon Ladder (Tab 4)</button>
+          </div>
+          <div class="chip-card">
+            <strong>6. Self-Report</strong>
+            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">A device cannot testify to its own build, boot state, or silicon (INFO SELF-REPORTED / UNMEASURED).</div>
+            <button id="prob-self-report" class="danger">Inspect Self-Report Boundary</button>
+          </div>
+        </div>
+        <pre id="prob-output" class="raw-log" style="margin-top:12px">Click any edge harness above to observe why no amount of inner code deletes the outer boundary.</pre>
+      </div>
+    </section>
+
+    <section id="screen-guided" class="screen">
+      <div class="card">
+        <div id="guided-posture-banner" class="banner" style="padding:10px;border:1px solid #d97706;margin-bottom:12px">
+          PLATFORM_POSTURE: Loading posture confession (self-reported; a reflashed device can omit or lie)...
+        </div>
+        <h2>Guided Run — Live Evidence Ledger (L19)</h2>
+        <p class="muted">Every showpiece claim, feature label, chip block, and boundary problem below is rendered directly from <code>evidence/ledger.json</code> via safe DOM text nodes.</p>
+        <h3>Showpiece &amp; Gate Labels</h3>
+        <div id="guided-claims-list"></div>
+        <h3 style="margin-top:16px">Bao1x Chip Map</h3>
+        <div id="guided-chip-map"></div>
+        <h3 style="margin-top:16px">Documented Limits &amp; Problem Cards</h3>
+        <div id="guided-limits-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

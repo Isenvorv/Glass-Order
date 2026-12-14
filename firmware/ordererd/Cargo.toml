@@ -1,0 +1,43 @@
+[package]
+name = "ordererd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# F11 positive control ONLY: lends the non-secret canary page to hostlink on opcode 3.
+shared-canary-control = []
+# Crypto benchmark opcode (disabled in secure release S).
+bench-crypto = []
+# BIO witness tally (disabled in secure release S; enabled in W).
+bio-witness = ["glass-model/bio-witness"]
+
+[dependencies]
+glass-proto = { path = "../../crates/glass-proto" }
+glass-model = { path = "../../crates/glass-model" }
+bio-frontpanel = { path = "../bio-frontpanel" }
+ciborium = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+xous = "0.9.71"
+xous-ipc = "0.10.11"
+log-server = { package = "xous-api-log", version = "0.1.70" }
+xous-names = { package = "xous-api-names", version = "0.9.72" }
+
+[target.'cfg(target_os = "xous")'.dependencies]
+utralib = { version = "0.1.27", default-features = false, features = ["bao1x", "std"] }
+bao1x-api = { path = "../../../xous-core/libs/bao1x-api", default-features = false, features = ["derive-rkyv", "std"] }
+bao1x-hal = { path = "../../../xous-core/libs/bao1x-hal", default-features = false, features = ["std", "board-dabao"] }
+keystore-api = { path = "../../../xous-core/libs/keystore-api", features = ["gen2", "app-keys"] }
+num-traits = { version = "0.2", default-features = false }
+ed25519-dalek = { version = "2.1", default-features = false }
+x25519-dalek = { version = "2.0", default-features = false, features = ["static_secrets"] }
+sha2 = { version = "0.10", default-features = false }
+trng = { path = "../../../xous-core/services/trng" }
+ticktimer = { package = "xous-api-ticktimer", version = "0.9.71" }
+
+[target.'cfg(not(target_os = "xous"))'.dependencies]
+getrandom = "0.2"
+ed25519-dalek = { version = "2.1", default-features = false }
+sha2 = { version = "0.10", default-features = false }

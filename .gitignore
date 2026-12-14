@@ -1,0 +1,16 @@
+# Rust build outputs
+target/
+firmware/target/
+
+# Foundry build artifacts
+contracts/out/
+contracts/cache/
+
+# Python test/venv artifacts
+verifier/python/.venv/
+verifier/python/.pytest_cache/
+verifier/python/__pycache__/
+**/__pycache__/
+
+# Local CLI state
+.glassctl/

@@ -1,0 +1,23 @@
+[package]
+name = "glass-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["alloc"] }
+sha2 = { workspace = true }
+hkdf = { workspace = true }
+chacha20poly1305 = { workspace = true }
+x25519-dalek = { workspace = true }
+ed25519-dalek = { workspace = true }
+zeroize = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+rand_core = "0.6"
+proptest = "1.12"
+
+[features]
+default = ["std"]
+std = ["serde/std", "ed25519-dalek/std"]

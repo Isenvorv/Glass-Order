@@ -1,0 +1,237 @@
+{
+  "PASS": {
+    "title": "Books match! Zero tampering detected.",
+    "headline": "Every receipt, coin-flip order, and executed transaction agrees.",
+    "plain": "All user notes that got a ticket landed in the closing book in exact beacon-shuffled order, and the shopkeeper executed that list without dropping, sneaking in, or swapping anything.",
+    "proves": [
+      "The enrolled device signed this exact EpochOpen, Receipts, and EpochClose.",
+      "The closing shuffle matches SHA256('GO-ORD-v2' || revealed_beacon || tx_id).",
+      "The executed list matches the signed closing order 1-for-1."
+    ],
+    "doesNotProve": [
+      "Does not prove notes dropped by the host before reaching the device.",
+      "Does not prove genuine physical silicon from software bytes alone.",
+      "Does not keep notes secret after EpochClose (beacon reveal makes accepted intents public)."
+    ],
+    "badge": "pass"
+  },
+  "OMISSION": {
+    "title": "Gotcha! Shopkeeper skipped a ticketed note.",
+    "headline": "Bob's note got an official ticket, then vanished from execution.",
+    "plain": "The box locked Bob's note in the accepted transcript and signed the closing list with Bob inside it. Mallory published a final ledger leaving Bob out — and the signed receipt + closing root expose the lie immediately.",
+    "proves": [
+      "The device genuinely accepted and ordered the missing transaction before close.",
+      "The host's published execution omitted a committed transaction."
+    ],
+    "doesNotProve": [
+      "Evidence does not force on-chain inclusion by itself — downstream contracts or slashing must enforce penalties.",
+      "Still does not cover packets dropped before ever reaching the chip."
+    ],
+    "badge": "fail"
+  },
+  "OMISSION_AT_CLOSE": {
+    "title": "Gotcha! Receipt missing from EpochClose.",
+    "headline": "A user holds a signed ticket that never appeared in the closing book.",
+    "plain": "You saved a signed GO1. receipt from the box, but the EpochClose published later left your transaction out (for example, a rolled-back or equivocating close).",
+    "proves": [
+      "The device issued a genuine acceptance signature for tx_id under this epoch and device_id.",
+      "The presented closing list contradicts that previously issued acceptance promise."
+    ],
+    "doesNotProve": [
+      "Without a hardware counter or prior saved close, cannot distinguish hardware bug vs state rewind without comparing two conflicting closes."
+    ],
+    "badge": "fail"
+  },
+  "INJECTION": {
+    "title": "Gotcha! Shopkeeper snuck in an unticketed note.",
+    "headline": "Mallory executed a transaction the box never accepted.",
+    "plain": "An extra transaction showed up in execution that has no signed acceptance receipt and no hash inside ordered_list_hash.",
+    "proves": [
+      "The injected transaction never cleared the device's validity rules and committed beacon."
+    ],
+    "doesNotProve": [
+      "Does not prove the injected transaction is invalid EVM syntax — only that it bypassed the signed Glass Order batch."
+    ],
+    "badge": "fail"
+  },
+  "REORDERING": {
+    "title": "Gotcha! Shopkeeper swapped the line order.",
+    "headline": "Every note ran, but not in the fair beacon-shuffled order.",
+    "plain": "Mallory ran all the accepted transactions, just rearranged to front-run Alice. Recomputing SHA256('GO-ORD-v2' || beacon || tx_id) proves execution deviated from the signed closing order.",
+    "proves": [
+      "The post-close execution order disagrees with the deterministic beacon sort."
+    ],
+    "doesNotProve": [
+      "Does not detect if Mallory delayed submitting Alice's ciphertext before the chip ever received it (host controls pre-delivery timing and epoch opening)."
+    ],
+    "badge": "fail"
+  },
+  "DUPLICATE_EXECUTION": {
+    "title": "Gotcha! Same transaction executed twice.",
+    "headline": "Mallory replayed an accepted tx_id multiple times in execution.",
+    "plain": "Each accepted tx_id appears at most once in the signed close. Seeing it twice in execution violates unique batch semantics.",
+    "proves": [
+      "Execution violated 1-to-1 correspondence with the signed accepted set."
+    ],
+    "doesNotProve": [
+      "Does not prove smart-contract replay elsewhere outside this batch."
+    ],
+    "badge": "fail"
+  },
+  "ROLLBACK": {
+    "title": "Gotcha! State rewind / counter mismatch detected.",
+    "headline": "The box's monotonic counter or history moved backwards.",
+    "plain": "On restore, the stored snapshot lags the monotonic counter / witness store, forcing the device into SafeReadOnly mode so forked histories cannot silently continue.",
+    "proves": [
+      "Stored journal counter or hash diverged from the monotonic hardware counter or previously saved witness statements."
+    ],
+    "doesNotProve": [
+      "In SIMULATED or Epoch mode, without saved user receipts or hardware counters on real Baochip RRAM/OWC, same-epoch rewind can only be caught when witnesses/counters are preserved."
+    ],
+    "badge": "fail"
+  },
+  "EQUIVOCATION": {
+    "title": "Gotcha! Two conflicting signed stories for the same epoch.",
+    "headline": "Two valid device signatures claim incompatible truths.",
+    "plain": "Either two different closes were signed for one epoch (e.g. a simulated rewind with counter off, exposed by Alice's saved receipt), or conflicting hashes appeared on-chain.",
+    "proves": [
+      "The signing key signed mutually contradictory epoch histories."
+    ],
+    "doesNotProve": [
+      "If on-chain logs include unauthenticated spam from third parties, signatures distinguish real device equivocation from public contract noise."
+    ],
+    "badge": "fail"
+  },
+  "PREV_CLOSE_MISSING": {
+    "title": "Previous EpochClose missing (unattributable)",
+    "headline": "Epoch N+1 opened cleanly while Epoch N's signed close is absent.",
+    "plain": "Because Mallory sees the revealed beacon first at EpochClose, she might dislike Epoch N's shuffle and withhold Close N. Epoch N+1's EpochOpen still commits previous_close_hash, exposing a public gap — though a standalone verifier cannot distinguish operator withholding from missing local files.",
+    "proves": [
+      "Epoch N+1 explicitly links to a prior close hash that the provided verification bundle did not include."
+    ],
+    "doesNotProve": [
+      "Does not attribute fault without independent archival custody, and does not prevent close withholding — converts silent re-rolling into public missing-history evidence + delay."
+    ],
+    "badge": "fail"
+  },
+  "SILENCE": {
+    "title": "Silence before the slot (unattributable)",
+    "headline": "Dropped before reaching the chip — no receipt exists to check.",
+    "plain": "Alice prepared an encrypted cell, never received a signed GO1 ticket, and sees nothing on the ledger. Inside-the-box cryptography cannot distinguish a hostile drop before USB from an unplugged cable.",
+    "proves": [
+      "Only that your client holds no valid signed Receipt for the submitted note."
+    ],
+    "doesNotProve": [
+      "Cannot prove delivery or assign fault to the host vs network outage without adding an external ingress relay (which moves silence one hop out)."
+    ],
+    "badge": "fail"
+  },
+  "BUILD_UNKNOWN": {
+    "title": "Unrecognized firmware build_id!",
+    "headline": "Device statement build_id does not match expected reproducible source hash.",
+    "plain": "The box signed a build_id digest that differs from the expected release source digest. Anyone who can flash developer-mode images can run modified firmware under another build_id.",
+    "proves": [
+      "The device's declared firmware source digest disagrees with the verifier's pinned --expect-build-id."
+    ],
+    "doesNotProve": [
+      "In DEVELOPER MODE hardware (without verified boot locked against the custodian), software cannot stop a board owner from hardcoding a fake build_id."
+    ],
+    "badge": "fail"
+  },
+  "BEACON_MISMATCH": {
+    "title": "Gotcha! Revealed dice don't match the sealed commitment.",
+    "headline": "SHA256('GO-BEACON-v2' || beacon) != beacon_commitment.",
+    "plain": "EpochOpen locked in SHA256(beacon) before anyone submitted notes. EpochClose revealed a different beacon.",
+    "proves": [
+      "The closing beacon contradicts what was committed at epoch open."
+    ],
+    "doesNotProve": [
+      "If firmware leaks the raw beacon before close (negative control), a host could grind nonces even with a matching commitment — which is why Roulette verifies beacon secrecy."
+    ],
+    "badge": "fail"
+  },
+  "DEVICE_NOT_ENROLLED": {
+    "title": "Gotcha! Wrong device identity (possible impostor swap).",
+    "headline": "The signed device_id does not match your pinned 8-word fingerprint.",
+    "plain": "Mallory swapped in a different emulator/device keypair. Because the user pinned the 8-word out-of-band fingerprint, verification fails closed.",
+    "proves": [
+      "The artifact did not originate from the enrolled signing_public_key."
+    ],
+    "doesNotProve": [
+      "Without out-of-band fingerprint pinning (OLED / second machine console), Trust-On-First-Use over the host serial cable cannot detect a swapped box."
+    ],
+    "badge": "fail"
+  },
+  "STALE_OPEN": {
+    "title": "Gotcha! Replayed / stale EpochOpen rejected.",
+    "headline": "Cached EpochOpen disagrees with the device's fresh challenged Status.",
+    "plain": "Before encrypting any note, the client sends a random 32-byte nonce to ChallengeStatus and confirms epoch + beacon_commitment match EpochOpen.",
+    "proves": [
+      "Host tried to feed an outdated EpochOpen or wrong beacon commitment."
+    ],
+    "doesNotProve": [
+      "Cannot stop the host from never calling OpenEpoch at all (availability)."
+    ],
+    "badge": "fail"
+  },
+  "EARLY_CLOSE": {
+    "title": "Epoch refused early close / window too short.",
+    "headline": "closed_at_ms - opened_at_ms < min_window_ms (device-logical ms).",
+    "plain": "The box holds epochs open for at least min_window_ms on its own logical clock so Mallory cannot slam the door immediately after her own note.",
+    "proves": [
+      "The close happened too fast relative to EpochOpen's committed min_window_ms."
+    ],
+    "doesNotProve": [
+      "Logical device ms track device uptime/logical ticks during an epoch, not global UTC wall time."
+    ],
+    "badge": "fail"
+  },
+  "LATE_CLOSE": {
+    "title": "Epoch stayed open past max_window_ms.",
+    "headline": "closed_at_ms - opened_at_ms > max_window_ms (device-logical ms).",
+    "plain": "EpochOpen commits both min_window_ms and max_window_ms so an operator cannot indefinitely hold an epoch open waiting for favorable conditions.",
+    "proves": [
+      "The closing duration exceeded the maximum window signed in EpochOpen."
+    ],
+    "doesNotProve": [
+      "Does not force an operator who simply unplugs the board to ever call CloseEpoch."
+    ],
+    "badge": "fail"
+  },
+  "UNSUPPORTED_SUITE": {
+    "title": "Unknown cryptographic suite refused (fail closed).",
+    "headline": "Artifact asks for an unregistered suite_id.",
+    "plain": "Glass Order ships classical suite 1 today and fails closed on unknown suites rather than silently downgrading or skipping checks.",
+    "proves": [
+      "Verifier enforces strict suite agility policy."
+    ],
+    "doesNotProve": [
+      "Suite 1 uses Ed25519 + X25519 + XChaCha20-Poly1305 (classical, not post-quantum)."
+    ],
+    "badge": "fail"
+  },
+  "SUITE_DOWNGRADE": {
+    "title": "Cryptographic suite downgrade blocked.",
+    "headline": "Artifact suite_id < minimum suite_id recorded in witness.",
+    "plain": "Once a witness sees a device upgrade to a newer suite, downgrading back to an older suite is rejected.",
+    "proves": [
+      "Monotonic suite protection against downgrade attacks."
+    ],
+    "doesNotProve": [
+      "Requires preserved witness file across verifications."
+    ],
+    "badge": "fail"
+  },
+  "INVALID": {
+    "title": "Cryptographic check failed!",
+    "headline": "A signature, length, rule hash, or transcript root is invalid.",
+    "plain": "Somebody altered a field, signed with the wrong key, or corrupted canonical fixed-binary bytes.",
+    "proves": [
+      "Independent fixed-binary verification caught a forged or corrupted field."
+    ],
+    "doesNotProve": [
+      "Does not tell you whether corruption came from transmission noise vs deliberate tampering."
+    ],
+    "badge": "fail"
+  }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "bio-b0-fifo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# B0 isolated test image ONLY (separate from ordererd/hostlink/board-wipe).
+# No pins, no BDMA, no keystore/RRAM. CPU pushes 41 to FIFO0, BIO adds 1, returns 42 on FIFO1.
+[target.'cfg(target_os = "xous")'.dependencies]
+bao1x-api = { path = "../../../xous-core/libs/bao1x-api", default-features = false, features = ["derive-rkyv", "std"] }
+bao1x-hal = { path = "../../../xous-core/libs/bao1x-hal", default-features = false, features = ["std", "board-dabao"] }
+usb-bao1x = { path = "../../../xous-core/services/usb-bao1x", default-features = false, features = ["bao1x", "board-dabao"] }
+utralib = { version = "0.1.27", default-features = false, features = ["bao1x", "std"] }
+log = "0.4"
+log-server = { package = "xous-api-log", version = "0.1.70" }
+ticktimer = { package = "xous-api-ticktimer", version = "0.9.71" }
+xous = "0.9.71"

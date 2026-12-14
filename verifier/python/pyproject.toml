@@ -1,0 +1,17 @@
+[project]
+name = "glass-verify"
+version = "0.1.0"
+description = "Independent Python verifier for Glass Order evidence bundles (no firmware imports)"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+    "cryptography>=43.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.setuptools]
+py-modules = ["glass_verify"]

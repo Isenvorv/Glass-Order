@@ -1,0 +1,109 @@
+name: Build Reproducible Dabao Images (CI Oracle)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [sealed, master]
+    paths:
+      - 'firmware/**'
+      - 'crates/glass-proto/**'
+      - 'crates/glass-model/**'
+      - 'patches/**'
+      - '.github/workflows/build-images.yml'
+
+env:
+  SOURCE_DATE_EPOCH: "1700000000"
+  XOUS_CORE_REV: "d1d4b9bca6300468f9c1392ec8696820c2778da8"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  build-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout glass-order
+        uses: actions/checkout@v5
+        with:
+          path: glass-order
+
+      - name: Checkout pinned xous-core
+        uses: actions/checkout@v5
+        with:
+          repository: betrusted-io/xous-core
+          ref: ${{ env.XOUS_CORE_REV }}
+          path: xous-core
+
+      - name: Install Rust & Xous RISC-V toolkit
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imac-unknown-none-elf
+
+      - name: Install Xous RISC-V target sysroot
+        run: |
+          (cd xous-core && cargo xtask install-toolkit --force --no-verify)
+
+      - name: Setup Python & Node
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Install Python test deps
+        run: python -m pip install -e "./glass-order/verifier/python[dev]"
+
+      - name: Apply pinned xous-core patches
+        run: bash glass-order/patches/apply-patches.sh xous-core
+
+      - name: Run host & firmware unit suites
+        run: |
+          cd glass-order
+          cargo test --workspace --release
+          (cd firmware && cargo test --release --workspace)
+          python -m pytest -v verifier/python
+          node --test verifier/js/test_verify.mjs web/test_web.mjs
+
+      - name: Build firmware & S + smoke images twice (clean target) and compare
+        run: |
+          mkdir -p out_a out_b
+          for run in a b; do
+            rm -rf glass-order/firmware/target xous-core/target
+            (cd glass-order/firmware && cargo build --release --target riscv32imac-unknown-xous-elf)
+            (
+              cd xous-core
+              cargo xtask dabao \
+                ../glass-order/firmware/target/riscv32imac-unknown-xous-elf/release/ordererd \
+                ../glass-order/firmware/target/riscv32imac-unknown-xous-elf/release/hostlink \
+                --feature usb-bao1x/generic-hid
+            )
+            mkdir -p "out_${run}/S"
+            cp xous-core/target/riscv32imac-unknown-xous-elf/release/{apps.uf2,loader.uf2,xous.uf2} "out_${run}/S/"
+
+            if [[ -f glass-order/firmware/target/riscv32imac-unknown-xous-elf/release/smoke-runner ]]; then
+              (
+                cd xous-core
+                cargo xtask dabao \
+                  ../glass-order/firmware/target/riscv32imac-unknown-xous-elf/release/smoke-runner \
+                  ../glass-order/firmware/target/riscv32imac-unknown-xous-elf/release/hostlink \
+                  --feature usb-bao1x/generic-hid
+              )
+              mkdir -p "out_${run}/smoke"
+              cp xous-core/target/riscv32imac-unknown-xous-elf/release/apps.uf2 "out_${run}/smoke/"
+            fi
+          done
+
+          for f in apps.uf2 loader.uf2 xous.uf2; do
+            cmp -s "out_a/S/$f" "out_b/S/$f"
+          done
+          if [[ -f out_a/smoke/apps.uf2 ]]; then
+            cmp -s out_a/smoke/apps.uf2 out_b/smoke/apps.uf2
+          fi
+          (cd out_a && find . -type f -name '*.uf2' | sort | xargs sha256sum) | tee SHA256SUMS
+
+      - name: Upload CI-LINUX UF2 artifacts & SHA256SUMS
+        uses: actions/upload-artifact@v4
+        with:
+          name: dabao-ci-linux-images
+          path: |
+            out_a/**/*.uf2
+            SHA256SUMS

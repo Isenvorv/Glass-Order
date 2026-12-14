@@ -1,0 +1,18 @@
+[package]
+name = "board-wipe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Separate recovery-only utility (Flaw #6).
+# Zeroes keystore slots 132..=1535 if an incompatible state ever strands Recover().
+# NEVER touches OWC counters and MUST NOT be included in main Dabao image builds.
+[target.'cfg(target_os = "xous")'.dependencies]
+bao1x-api = { path = "../../../xous-core/libs/bao1x-api", default-features = false, features = ["derive-rkyv", "std"] }
+keystore-api = { path = "../../../xous-core/libs/keystore-api", features = ["gen2", "app-keys"] }
+log = "0.4"
+log-server = { package = "xous-api-log", version = "0.1.70" }
+num-traits = { version = "0.2", default-features = false }
+xous = "0.9.71"
+xous-ipc = "0.10.11"
+xous-names = { package = "xous-api-names", version = "0.9.72" }

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Install Python verifier test deps
+        run: python -m pip install -e "./verifier/python[dev]"
+
+      - name: Check LF patch hygiene (no CRLF corruption)
+        run: |
+          if grep -rl $'\r' patches/; then
+            echo "CRLF found inside patches/" >&2
+            exit 1
+          fi
+
+      - name: Host workspace tests, M2 Roulette & 1M proptest
+        run: |
+          cargo test --workspace --release
+          cargo test --release -p glass-test-vectors m2_front_run_roulette_uniform_vs_leaky_beacon_control -- --ignored --nocapture
+          cargo test --release -p glass-proto --test proptest_mutations -- --ignored --nocapture
+          cargo build --workspace --release
+
+      - name: Firmware tests (incl. T3 1M no-panic & signing-oracle)
+        working-directory: firmware
+        run: cargo test --release --workspace
+
+      - name: Solidity GlassLog Forge tests
+        working-directory: contracts
+        run: forge test --gas-report
+
+      - name: Python, JS & Honesty Machine UI tests
+        run: |
+          python -m pytest -v verifier/python
+          node --test verifier/js/test_verify.mjs web/test_web.mjs
+          bash scripts/verify-fixtures.sh
+          ./target/release/glassctl problem all --drop-before-device
