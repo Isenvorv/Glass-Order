@@ -2,7 +2,6 @@
 name = "smoke-runner"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [features]
 default = []

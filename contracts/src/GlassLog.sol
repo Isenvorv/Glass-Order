@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.24;
 
 /// Optional external Ed25519 verifier contract (e.g. RIP-7212 / precompile wrapper).

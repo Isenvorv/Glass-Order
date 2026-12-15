@@ -2,7 +2,6 @@
 name = "bio-b0-fifo"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 # B0 isolated test image ONLY (separate from ordererd/hostlink/board-wipe).
 # No pins, no BDMA, no keystore/RRAM. CPU pushes 41 to FIFO0, BIO adds 1, returns 42 on FIFO1.
