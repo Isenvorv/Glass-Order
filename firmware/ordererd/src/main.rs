@@ -305,12 +305,17 @@ fn handle_request<S: Storage, V: Vault, C: MonotonicCounter, K: Clock, R: Entrop
                 message: e.to_string(),
             },
         },
-        OrdererRequest::OpenEpoch => match ord.open_epoch() {
-            Ok(open) => OrdererResponse::OkEpochOpen { open },
-            Err(e) => OrdererResponse::Err {
-                code: 3,
-                message: e.to_string(),
-            },
+        OrdererRequest::OpenEpoch => {
+            crate::crumb(crate::diag::Tag::KeysOwc, 0x0010); // about to open_epoch
+            let r = match ord.open_epoch() {
+                Ok(open) => OrdererResponse::OkEpochOpen { open },
+                Err(e) => OrdererResponse::Err {
+                    code: 3,
+                    message: e.to_string(),
+                },
+            };
+            crate::crumb(crate::diag::Tag::KeysOwc, 0x8010); // open_epoch returned
+            r
         },
         OrdererRequest::SubmitCell { cell } => match ord.submit_cell(&cell) {
             Ok(receipt) => OrdererResponse::OkReceipt { receipt },
@@ -598,10 +603,14 @@ mod hw {
             CounterMode::Epoch
         }
         fn read(&self) -> Result<u64, StorageError> {
-            self.keys
+            crate::crumb(crate::diag::Tag::KeysOwc, 0x0020); // XousOwc.read entry
+            let r = self
+                .keys
                 .read_owc(APP_EPOCH_OWC)
                 .map(|v| v as u64)
-                .map_err(StorageError::Corrupt)
+                .map_err(StorageError::Corrupt);
+            crate::crumb(crate::diag::Tag::KeysOwc, 0x8020); // XousOwc.read exit
+            r
         }
         fn increment(&mut self) -> Result<u64, StorageError> {
             self.keys

@@ -111,6 +111,7 @@ impl<J, R> Broker<J, R> {
 
     /// Hand a job to the broker and wait at most `deadline` for its result.
     pub fn call(&self, job: J, deadline: Duration) -> Result<R, BrokerError> {
+        crate::crumb(crate::diag::Tag::KeysOwc, 0x0022); // call() entry
         let slot = Arc::new(Mutex::new(None));
         {
             let mut g = lock(&self.queue);
@@ -176,6 +177,7 @@ impl KeysLink {
     }
 
     pub fn read_owc(&self, slot: usize) -> Result<u32, String> {
+        crate::crumb(crate::diag::Tag::KeysOwc, 0x0021); // KeysLink.read_owc
         match self.call(Job::ReadOwc(slot), KEYS_DEADLINE)? {
             Done::Counter(v) => Ok(v),
             _ => Err("keystore: unexpected reply to owc read".into()),
