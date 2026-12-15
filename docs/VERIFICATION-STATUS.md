@@ -130,6 +130,11 @@ no bridge attached (COM3 @ 1 Mbaud is used only by the bootloader).
 | Write path (epoch open / intent / close) | `BOARD` | `demo.sh` | **BLOCKED: storage quota full** - board is at `MAX_STORED_EPOCHS` (8/8): `code=3 storage quota full` / `invalid state Full`. The failed opens burned no epoch. |
 | TRNG, BIO witness exchange, OWC increment, journal write commit, suspend/resume | `NOT-RUN` | - | only reachable through a successful write; no free epoch remains on this unit |
 
-Fixed this run (board-proven): BIO TX FIFO writes (frontpanel, witness) could block the reply thread
-forever - the frontpanel strobe was removed from the request path and the witness TX is level-gated;
-blocking log IPC in the request path was replaced with non-blocking crumbs.
+**Case study resolution (moved here from the README).** The write-path wedge is fixed and the root
+cause is board-proven: after `open_epoch` returned, the reply thread pushed a decorative status word
+into the frontpanel BIO FIFO, and that MMIO write never returns while the frontpanel core is not
+draining it - so the reply was never sent. The witness was ruled out along the way, and every external
+call on the request path is now bounded (polling broker with a deadline for keystore/OWC and journal
+access, witness exchange on its own thread, no BIO register access from the request path, crumbs
+instead of blocking log IPC). Evidence: after a refused write, `diag` reports `state=IDLE` and `ping`
+still answers (`OkPong`).
