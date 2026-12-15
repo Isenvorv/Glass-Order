@@ -3,6 +3,12 @@ set -euo pipefail
 
 # Clean-directory live demo against XOUS-HOSTED emulator (F1, M1, #4 20s logical window)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ ! -f "$ROOT/scripts/lib-paths.sh" ]]; then
+  echo "FAIL: scripts/lib-paths.sh missing (incomplete checkout)" >&2
+  exit 1
+fi
+# shellcheck source=scripts/lib-paths.sh
+. "$ROOT/scripts/lib-paths.sh"
 TMP="$(mktemp -d)"
 if command -v cygpath >/dev/null 2>&1; then
   TMP="$(cygpath -m "$TMP")"
@@ -27,10 +33,20 @@ export GLASS_ORDER_COUNTER_PATH="$TMP/device.counter"
 export GLASS_ORDER_COUNTER_MODE="${GLASS_ORDER_COUNTER_MODE:-epoch}"
 export GLASS_ORDER_MIN_WINDOW_MS="${GLASS_ORDER_MIN_WINDOW_MS:-20000}"
 
-EXT=""
-if [[ "${OS:-}" == "Windows_NT" || "$(uname -s)" =~ MINGW|MSYS|CYGWIN ]]; then
+EXT="$(glass_ext 2>/dev/null || true)"
+if [[ -z "$EXT" && ( "${OS:-}" == "Windows_NT" || "$(uname -s)" =~ MINGW|MSYS|CYGWIN ) ]]; then
   EXT=".exe"
 fi
+
+XOUS_DIR="$(glass_xous_dir "$ROOT")"
+
+# App paths for `cargo xtask dabao-emu` come from scripts/lib-paths.sh: a path
+# relative to the xous-core checkout is preferred because it works whatever this
+# checkout is called (an absolute Windows path additionally needs
+# patches/0002-xous-core-xtask-app-paths.patch so a drive letter is not parsed as
+# "name:path").
+ORD_APP="$(glass_app_path "$ROOT" "$XOUS_DIR" ordererd)"
+HOST_APP="$(glass_app_path "$ROOT" "$XOUS_DIR" hostlink)"
 
 CLI="$ROOT/target/release/glassctl${EXT}"
 if [[ ! -x "$CLI" ]]; then
@@ -51,15 +67,15 @@ if [[ -z "$PY" ]]; then
 fi
 
 echo "State dir: $GLASS_ORDER_STATE_DIR (fresh empty start, min_window=${GLASS_ORDER_MIN_WINDOW_MS}ms)"
-if [[ -d "$ROOT/../xous-core" ]] && ! (echo > /dev/tcp/127.0.0.1/7600) 2>/dev/null; then
+if [[ -d "$XOUS_DIR" ]] && ! (echo > /dev/tcp/127.0.0.1/7600) 2>/dev/null; then
   if [[ ! -x "$ROOT/firmware/target/release/ordererd${EXT}" || ! -x "$ROOT/firmware/target/release/hostlink${EXT}" ]]; then
     echo "[info] Building hosted firmware binaries (ordererd + hostlink)..."
     (cd "$ROOT/firmware" && cargo build --release)
   fi
   echo "Starting XOUS-HOSTED emulator cleanly against $GLASS_ORDER_STATE_DIR..."
   (
-    cd "$ROOT/../xous-core"
-    cargo xtask dabao-emu "../glass-order/firmware/target/release/ordererd${EXT}" "../glass-order/firmware/target/release/hostlink${EXT}"
+    cd "$XOUS_DIR"
+    cargo xtask dabao-emu "$ORD_APP" "$HOST_APP"
   ) >"$TMP/emu.log" 2>&1 &
   EMU_PID=$!
   for _ in $(seq 1 60); do
@@ -158,8 +174,8 @@ if [[ -n "$EMU_PID" ]]; then
   rm -rf "$GLASS_ORDER_STATE_DIR"
   cp -r "$TMP/preclose_state" "$GLASS_ORDER_STATE_DIR"
   (
-    cd "$ROOT/../xous-core"
-    cargo xtask dabao-emu "../glass-order/firmware/target/release/ordererd${EXT}" "../glass-order/firmware/target/release/hostlink${EXT}"
+    cd "$XOUS_DIR"
+    cargo xtask dabao-emu "$ORD_APP" "$HOST_APP"
   ) >"$TMP/emu_rb.log" 2>&1 &
   EMU_PID=$!
   for _ in $(seq 1 60); do
@@ -184,15 +200,15 @@ expect_fail "FIXTURE" "rollback-bundle" "ROLLBACK" \
   "$CLI" verify --bundle "$ROOT/evidence/rollback" --block "$ROOT/evidence/rollback/executed_block.json" --witness-counter 99 --allow-unknown-build
 
 # Flaw #8 [REAL] Launch a SECOND independent Xous emulator (127.0.0.1:17600) with its own random identity!
-if [[ -d "$ROOT/../xous-core" ]]; then
+if [[ -d "$XOUS_DIR" ]]; then
   echo "=== [REAL] First-Contact / Evil-Emulator #2: launching second independent emulator on 127.0.0.1:17600 ==="
   (
-    cd "$ROOT/../xous-core"
+    cd "$XOUS_DIR"
     export GLASS_ORDER_STATE_DIR="$TMP/evil_state"
     export GLASS_ORDER_COUNTER_PATH="$TMP/evil.counter"
     export GLASS_ORDER_EMU_ADDR="127.0.0.1:17600"
     export GLASS_ORDER_MIN_WINDOW_MS="100"
-    cargo xtask dabao-emu "../glass-order/firmware/target/release/ordererd${EXT}" "../glass-order/firmware/target/release/hostlink${EXT}"
+    cargo xtask dabao-emu "$ORD_APP" "$HOST_APP"
   ) >"$TMP/emu2.log" 2>&1 &
   EMU2_PID=$!
   for _ in $(seq 1 60); do
