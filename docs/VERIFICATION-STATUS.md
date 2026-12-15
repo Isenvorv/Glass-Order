@@ -107,6 +107,29 @@ On the board, the first action is always `audit` in the `boot1` console **before
 > (acceptance receipts, committed-beacon ordering, epoch close, independent verification, mid-epoch
 > isolation probe, on-chain bond staking), it **compiles for the chip**, its crypto, storage and
 > recovery logic are **unit- and crash-tested on the host**, and its QR output is **conformant to
-> ISO/IEC 18004**. It has **not yet been re-verified on physical silicon** as of this document, and it
+> ISO/IEC 18004**. It has been **re-verified on physical silicon for the read path and the reply path** (section 6); the write path could not be re-run because the development board has exhausted its 8 protocol epochs. It
 > protects against an untrusted USB host and untrusted neighbour apps — not against a custodian who can
 > reflash the board.
+
+---
+
+## 6 BOARD evidence, 2026-12-16 (Dabao GH52HY, Baochip-1x)
+
+Run of record on physical silicon, firmware `fix/unbounded-external-calls` @ `41d314e`, pinned
+`xous-core` checkout with `patches/0003` + `0004` applied. Tool: `glassctl --hid` and `scripts/demo.sh`,
+no bridge attached (COM3 @ 1 Mbaud is used only by the bootloader).
+
+| Claim | Label | Command | Observed |
+|---|---|---|---|
+| Device boots, USB enumerates, hostlink answers | `BOARD` | `glassctl --hid ping` | `OkPong` |
+| Read path: status / descriptor / keystore+RRAM / OWC read | `BOARD` | `glassctl --hid status`, `enroll`, `export` | `status` epoch=8 state=Closed counter=8 (Epoch); `enroll` returns device_id; `export` writes epoch 8 |
+| Flight recorder drains over HID | `BOARD` | `glassctl --hid diag` | ring visible, `state=IDLE` |
+| OLED (I2C, SH1106) | `BOARD` | visual | fingerprint page and words displayed |
+| Read-only demo floor | `BOARD` | `scripts/demo.sh` | Phase A 5/5 PASS |
+| Reply path stays healthy after a failed write | `BOARD` | `demo.sh` + `ping` after | `epoch open` returns a real error (no wedge), `ping after` = `OkPong`, `diag` = `state=IDLE` |
+| Write path (epoch open / intent / close) | `BOARD` | `demo.sh` | **BLOCKED: storage quota full** - board is at `MAX_STORED_EPOCHS` (8/8): `code=3 storage quota full` / `invalid state Full`. The failed opens burned no epoch. |
+| TRNG, BIO witness exchange, OWC increment, journal write commit, suspend/resume | `NOT-RUN` | - | only reachable through a successful write; no free epoch remains on this unit |
+
+Fixed this run (board-proven): BIO TX FIFO writes (frontpanel, witness) could block the reply thread
+forever - the frontpanel strobe was removed from the request path and the witness TX is level-gated;
+blocking log IPC in the request path was replaced with non-blocking crumbs.
