@@ -3,10 +3,6 @@ use glass_model::{JournalRecord, JournalScan, Storage, StorageError, Superblock}
 use glass_proto::digest::{ordering_rule_hash, sha256_tagged, validity_rule_hash, Hash32};
 use glass_proto::types::{CounterMode, EpochClose, EpochOpen, EpochState, Receipt, Signed};
 use glass_proto::{PLAINTEXT_INTENT_SIZE, PROTOCOL_VERSION, SUITE_ID};
-#[cfg(target_os = "xous")]
-use keystore_api::{AppKey, Opcode, APPKEY_GUARD};
-#[cfg(target_os = "xous")]
-use num_traits::ToPrimitive;
 
 const SB0_BASE_SLOT: usize = 136; // 5 slots (160 B)
 const SB1_BASE_SLOT: usize = 141; // 5 slots (160 B)
@@ -370,48 +366,23 @@ pub trait SlotBackend {
 
 #[cfg(target_os = "xous")]
 pub struct XousSlotBackend {
-    conn: xous::CID,
+    /// Bounded broker, not a raw connection: a stalled keystore becomes a typed
+    /// error instead of an unreplied request.
+    keys: crate::keys::KeysLink,
 }
 
 #[cfg(target_os = "xous")]
 impl SlotBackend for XousSlotBackend {
     fn read_slot(&self, index: usize) -> Result<[u8; SLOT_BYTES], StorageError> {
-        crate::crumb(crate::diag::Tag::KeysRead, index as u32);
-        let mut buf = xous_ipc::Buffer::into_buf(AppKey::ReadRequest {
-            guard: APPKEY_GUARD,
-            index,
-        })
-        .map_err(|_| StorageError::Corrupt("ipc alloc".into()))?;
-        buf.lend_mut(self.conn, Opcode::AppKeyOp.to_u32().unwrap())
-            .map_err(|_| StorageError::Corrupt("keystore read ipc".into()))?;
-        match buf
-            .to_original::<AppKey, _>()
-            .map_err(|_| StorageError::Corrupt("keystore read decode".into()))?
-        {
-            AppKey::ReadResponse { data } => Ok(data),
-            AppKey::AccessDenied => Err(StorageError::Corrupt("keystore read denied".into())),
-            _ => Err(StorageError::Corrupt("keystore read err".into())),
-        }
+        self.keys
+            .read_slot(index)
+            .map_err(|e| StorageError::Corrupt(e))
     }
 
     fn write_slot(&mut self, index: usize, data: &[u8; SLOT_BYTES]) -> Result<(), StorageError> {
-        crate::crumb(crate::diag::Tag::KeysWrite, index as u32);
-        let mut buf = xous_ipc::Buffer::into_buf(AppKey::Write {
-            guard: APPKEY_GUARD,
-            index,
-            data: *data,
-        })
-        .map_err(|_| StorageError::Corrupt("ipc alloc".into()))?;
-        buf.lend_mut(self.conn, Opcode::AppKeyOp.to_u32().unwrap())
-            .map_err(|_| StorageError::Corrupt("keystore write ipc".into()))?;
-        match buf
-            .to_original::<AppKey, _>()
-            .map_err(|_| StorageError::Corrupt("keystore write decode".into()))?
-        {
-            AppKey::Success => Ok(()),
-            AppKey::AccessDenied => Err(StorageError::Corrupt("keystore write denied".into())),
-            _ => Err(StorageError::Corrupt("keystore write err".into())),
-        }
+        self.keys
+            .write_slot(index, *data)
+            .map_err(|e| StorageError::Corrupt(e))
     }
 }
 
@@ -431,14 +402,14 @@ pub struct RramSlotStorage<B: SlotBackend> {
 #[cfg(target_os = "xous")]
 impl RramSlotStorage<XousSlotBackend> {
     pub fn open_with_wrap_root(
-        conn: xous::CID,
+        keys: crate::keys::KeysLink,
         wrap_root: Option<[u8; 32]>,
     ) -> Result<Self, StorageError> {
-        Self::open_with_backend_wrapped(XousSlotBackend { conn }, wrap_root)
+        Self::open_with_backend_wrapped(XousSlotBackend { keys }, wrap_root)
     }
 
-    pub fn open_corrupt_fallback(conn: xous::CID) -> Self {
-        Self::empty_with_backend(XousSlotBackend { conn })
+    pub fn open_corrupt_fallback(keys: crate::keys::KeysLink) -> Self {
+        Self::empty_with_backend(XousSlotBackend { keys })
     }
 }
 

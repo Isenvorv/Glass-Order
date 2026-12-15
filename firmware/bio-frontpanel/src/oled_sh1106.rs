@@ -11,19 +11,31 @@ pub const SH1106_HEIGHT: usize = 64;
 pub const SH1106_PAGES: usize = SH1106_HEIGHT / 8; // 8 rows of 8px pages
 pub const SH1106_COL_OFFSET: u8 = 2; // 1.3" SH1106 132-col controller mapped cleanly to 128px panel
 pub const SH1106_ADDR: u8 = 0x3C;
+/// Alternate 7-bit address some 0.96"/1.3" modules are strapped to.
+pub const SH1106_ADDR_ALT: u8 = 0x3D;
 
 /// SH1106 init sequence (verify `0xAD, 0x8B` DC-DC boost setting against your exact module datasheet).
+///
+/// This must be sent once before any frame: the controller powers up with the
+/// display **off** and the charge pump **disabled**, so a stream of graphics
+/// data alone leaves the glass blank. Both charge-pump dialects are included
+/// because a module can be populated with either controller and the foreign
+/// command pair is a no-op on the other part:
+///   * `0xAD, 0x8B` - SH1106 internal DC-DC on
+///   * `0x8D, 0x14` - SSD1306 charge pump on
 pub const SH1106_INIT_CMDS: &[u8] = &[
     0xAE, // Display OFF
     0xD5, 0x80, // Display clock divide
     0xA8, 0x3F, // Multiplex 1/64
     0xD3, 0x00, // Display offset = 0
     0x40, // Start line = 0
-    0xAD, 0x8B, // Internal DC-DC charge pump enable (common SH1106 default; check datasheet)
+    0xAD, 0x8B, // SH1106: internal DC-DC charge pump enable
+    0x8D, 0x14, // SSD1306: charge pump enable (ignored by an SH1106)
     0xA1, // Segment remap (normal)
     0xC8, // COM scan direction remapped
     0xDA, 0x12, // COM pins hardware config
     0x81, 0x7F, // Contrast mid
+    0xA4, // Resume display from GDDRAM (not "entire display on")
     0xA6, // Normal display (0xA7 = inverted)
     0xAF, // Display ON
 ];
@@ -68,6 +80,7 @@ pub enum ScreenPage<'a> {
     },
 }
 
+#[derive(Clone, Copy)]
 pub struct Sh1106Frame {
     pub pages: [[u8; SH1106_WIDTH]; SH1106_PAGES],
     pub inverted: bool,
@@ -99,6 +112,40 @@ impl Sh1106Frame {
         } else {
             self.pages[page][x] &= !bit;
         }
+    }
+
+    /// Overlay one tick of motion on top of a finished page.
+    ///
+    /// The point is that a page at rest still reads as *live hardware* instead
+    /// of a frozen picture, without ever touching anything that carries
+    /// meaning: all motion is confined to pixels text never uses - the two
+    /// left-margin columns (copy starts at x=2), the bottom pixel row below
+    /// the last text row, and only the left half of the panel (the receipt
+    /// QR owns the right half, quiet zone included). Tick advances every
+    /// animation frame from the display thread.
+    pub fn apply_animation(&mut self, tick: u32) {
+        // Marching rule along the bottom edge, left half only: a bright
+        // 24px segment travelling right, wrapping around.
+        let shift = tick.wrapping_mul(3) % 64;
+        for x in 0..64usize {
+            let rel = ((x as u32) + 64 - shift) % 64;
+            self.set_pixel(x, SH1106_HEIGHT - 1, rel < 24);
+        }
+        // Heartbeat comet sweeping down the left rail and back up, with a
+        // short symmetric glow so it reads as a pulse of light, not a dash.
+        let pos = tick.wrapping_mul(4) % 128;
+        let head = if pos < 64 { pos } else { 127 - pos } as i32;
+        for dy in -2..=2i32 {
+            let y = head + dy;
+            if (0..SH1106_HEIGHT as i32).contains(&y) {
+                self.set_pixel(0, y as usize, true);
+            }
+        }
+        self.set_pixel(1, head as usize, true);
+        // Slow blink in the top-left corner cell: the "device is awake" dot.
+        let dot = tick % 6 < 3;
+        self.set_pixel(1, 0, dot);
+        self.set_pixel(1, 1, dot);
     }
 
     pub fn draw_text_1x(&mut self, row: usize, col_px: usize, text: &str) {
@@ -444,5 +491,59 @@ fn glyph_5x7(ch: char) -> [u8; 5] {
         '!' => [0x00, 0x00, 0x5F, 0x00, 0x00],
         ' ' => [0x00, 0x00, 0x00, 0x00, 0x00],
         _ => [0x7F, 0x41, 0x49, 0x41, 0x7F],
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    fn lit(f: &Sh1106Frame, x: usize, y: usize) -> bool {
+        let page = y / 8;
+        (f.pages[page][x] >> (y % 8)) & 1 == 1
+    }
+
+    #[test]
+    fn animation_moves_and_never_touches_the_qr_half() {
+        let mut a = Sh1106Frame::new(false);
+        a.apply_animation(3);
+        let mut b = Sh1106Frame::new(false);
+        b.apply_animation(4);
+        assert_ne!(a.pages, b.pages, "consecutive ticks must differ");
+        // Right half (x>=64) is QR territory: bit-identical at every tick.
+        for tick in 0..16u32 {
+            let mut f = Sh1106Frame::new(false);
+            f.apply_animation(tick);
+            for page in f.pages.iter() {
+                assert!(
+                    page[64..].iter().all(|&b| b == 0),
+                    "animation touched QR half at tick {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn animation_draws_the_bottom_rule_and_the_rail_comet() {
+        let mut f = Sh1106Frame::new(false);
+        f.apply_animation(0);
+        // Tick 0: rule segment starts at the left edge; comet head at rail top.
+        assert!(lit(&f, 0, SH1106_HEIGHT - 1));
+        assert!(lit(&f, 0, 0));
+        assert!(lit(&f, 1, 0), "corner dot is on for the first blink phase");
+        // A later tick puts the corner dot in its off phase.
+        let mut g = Sh1106Frame::new(false);
+        g.apply_animation(4);
+        assert!(!lit(&g, 1, 1), "corner dot off phase at tick%6==4");
+    }
+
+    #[test]
+    fn animation_on_an_inverted_frame_stays_inverted() {
+        let mut f = Sh1106Frame::new(true);
+        f.apply_animation(1);
+        assert!(f.inverted);
+        // Background stays lit; drawn "on" pixels are holes, as with text.
+        assert!(lit(&f, 100, 10));
+        assert!(!lit(&f, 0, 63) || !lit(&f, 5, 63));
     }
 }

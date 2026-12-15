@@ -771,6 +771,41 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.45); }
   .event-item .event-time { font-size: 0.68rem; }
 }
 
+/* ---------------- motion pack ----------------
+   The console is a security instrument first, so motion stays quiet and
+   purposeful: panels settle in when they appear, buttons acknowledge the
+   pointer, and the connection badge breathes only while really connected.
+   The reduced-motion rules below (and the `body.reduced-motion` toggle in
+   the app) flatten all of this to ~0 ms. */
+
+@keyframes go-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes go-live-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50%      { box-shadow: 0 0 0 4px rgba(13, 148, 136, 0.18); }
+}
+
+.panel {
+  animation: go-rise 0.45s cubic-bezier(0.22, 0.8, 0.36, 1) both;
+  transition: box-shadow 0.2s ease;
+}
+.panel:hover { box-shadow: 0 6px 20px rgba(16, 24, 40, 0.08); }
+
+.btn {
+  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+.btn:hover:not(:disabled) { transform: translateY(-1px); }
+.btn:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+
+.navtab { transition: background-color 0.15s ease, transform 0.15s ease; }
+.navtab:hover { transform: translateX(2px); }
+
+.mode-badge.is-real,
+.mode-badge.is-local { animation: go-live-breathe 2.4s ease-in-out infinite; }
+
 /* ---------------- reduced motion ---------------- */
 
 @media (prefers-reduced-motion: reduce) {

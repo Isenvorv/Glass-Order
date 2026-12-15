@@ -1,4 +1,6 @@
 #[cfg(any(target_os = "xous", test))]
+mod keys;
+#[cfg(any(target_os = "xous", test))]
 mod rram_storage;
 
 mod diag;
@@ -7,10 +9,9 @@ mod diag;
 use bio_frontpanel::display::{PageKind, PageRequest};
 #[cfg(target_os = "xous")]
 use bio_frontpanel::oled_sh1106::{
-    render_page, ScreenPage, Sh1106Frame, SH1106_ADDR, SH1106_COL_OFFSET, SH1106_INIT_CMDS,
-    SH1106_PAGES,
+    render_page, ScreenPage, Sh1106Frame, SH1106_ADDR, SH1106_ADDR_ALT, SH1106_COL_OFFSET,
+    SH1106_INIT_CMDS, SH1106_PAGES,
 };
-use bio_frontpanel::FrontPanelSnapshot;
 use glass_model::{
     AcceptedEntry, Clock, Entropy, ExportedEpoch, MonotonicCounter, Orderer, Storage, Vault,
 };
@@ -388,23 +389,12 @@ fn handle_request<S: Storage, V: Vault, C: MonotonicCounter, K: Clock, R: Entrop
         },
     };
 
-    // Sanitized front-panel state update (no secrets or plaintext)
-    if let Ok(st) = ord.challenge_status([0u8; 32]) {
-        let snap = FrontPanelSnapshot {
-            state_code: st.body.state.as_u8(),
-            epoch: st.body.epoch,
-            accepted_count: st.body.accepted_count,
-            last_sequence: st.body.next_sequence.saturating_sub(1),
-            short_root: [
-                st.body.transcript_root[0],
-                st.body.transcript_root[1],
-                st.body.transcript_root[30],
-                st.body.transcript_root[31],
-            ],
-            counter_value: st.body.counter_value,
-        };
-        let _ = snap.to_bio_word();
-    }
+    // NOTE: there used to be a `challenge_status([0;32])` here that built a
+    // `FrontPanelSnapshot` and then discarded it with `let _ = ...`. It cost an
+    // extra one-way-counter read and an Ed25519 signature on *every* request -
+    // including the write path, after the journal commit - for no observable
+    // effect. The front panel is updated from the response itself below, so the
+    // scan is gone. Anything added here runs inside the request/reply deadline.
     resp
 }
 
@@ -415,9 +405,7 @@ mod hw {
         Clock, Entropy, MonotonicCounter, OrdererConfig, StorageError, Vault, VaultStatus,
     };
     use glass_proto::types::CounterMode;
-    use keystore_api::{
-        AppKey, Opcode, APPKEY_GUARD, OWC_MAGIC_GET, OWC_MAGIC_INC, SERVER_NAME_KEYS,
-    };
+    use keystore_api::{AppKey, Opcode, APPKEY_GUARD, OWC_MAGIC_GET, SERVER_NAME_KEYS};
     use num_traits::ToPrimitive;
     use sha2::{Digest, Sha256};
     use x25519_dalek::StaticSecret;
@@ -596,16 +584,12 @@ mod hw {
     }
 
     pub struct XousEpochCounter {
-        conn: xous::CID,
+        keys: crate::keys::KeysLink,
     }
 
     impl XousEpochCounter {
-        pub fn new(xns: &xous_names::XousNames) -> Self {
-            Self {
-                conn: xns
-                    .request_connection_blocking(SERVER_NAME_KEYS)
-                    .expect("connect keystore"),
-            }
+        pub fn new(keys: crate::keys::KeysLink) -> Self {
+            Self { keys }
         }
     }
 
@@ -614,50 +598,16 @@ mod hw {
             CounterMode::Epoch
         }
         fn read(&self) -> Result<u64, StorageError> {
-            crate::crumb(crate::diag::Tag::KeysOwc, 1);
-            let res = xous::send_message(
-                self.conn,
-                xous::Message::new_blocking_scalar(
-                    Opcode::GetOneWayCounter.to_usize().unwrap(),
-                    APP_EPOCH_OWC,
-                    OWC_MAGIC_GET[0],
-                    OWC_MAGIC_GET[1],
-                    OWC_MAGIC_GET[2],
-                ),
-            )
-            .map_err(|e| StorageError::Corrupt(format!("owc read ipc: {e:?}")))?;
-            crate::crumb(crate::diag::Tag::KeysOwc, 0x8001);
-            match res {
-                xous::Result::Scalar5(_, c, val, _, _)
-                    if c == OneWayErr::None.to_usize().unwrap() =>
-                {
-                    Ok(val as u64)
-                }
-                other => Err(StorageError::Corrupt(format!("owc read err: {other:?}"))),
-            }
+            self.keys
+                .read_owc(APP_EPOCH_OWC)
+                .map(|v| v as u64)
+                .map_err(StorageError::Corrupt)
         }
         fn increment(&mut self) -> Result<u64, StorageError> {
-            crate::crumb(crate::diag::Tag::KeysOwc, 2);
-            let res = xous::send_message(
-                self.conn,
-                xous::Message::new_blocking_scalar(
-                    Opcode::IncOneWayCounter.to_usize().unwrap(),
-                    APP_EPOCH_OWC,
-                    OWC_MAGIC_INC[0],
-                    OWC_MAGIC_INC[1],
-                    OWC_MAGIC_INC[2],
-                ),
-            )
-            .map_err(|e| StorageError::Corrupt(format!("owc inc ipc: {e:?}")))?;
-            crate::crumb(crate::diag::Tag::KeysOwc, 0x8002);
-            match res {
-                xous::Result::Scalar5(_, c, _, _, _)
-                    if c == OneWayErr::None.to_usize().unwrap() =>
-                {
-                    self.read()
-                }
-                other => Err(StorageError::Corrupt(format!("owc inc err: {other:?}"))),
-            }
+            self.keys
+                .inc_owc(APP_EPOCH_OWC)
+                .map(|v| v as u64)
+                .map_err(StorageError::Corrupt)
         }
     }
 
@@ -748,6 +698,10 @@ mod hw {
         let conn = xns
             .request_connection_blocking(SERVER_NAME_KEYS)
             .expect("connect keystore");
+        // One broker thread owns the keystore connection for every call the
+        // request path makes, so a stalled keystore returns a typed error
+        // instead of wedging the device.
+        let keys = crate::keys::spawn(conn);
         if read_app_key(conn, SLOT_CANARY).ok().as_ref() != Some(CANARY_SLOT_MAGIC) {
             let _ = write_app_key(conn, SLOT_CANARY, CANARY_SLOT_MAGIC);
         }
@@ -758,10 +712,13 @@ mod hw {
         let wrap_root = vault
             .encryption_key()
             .map(|k| super::sha256_tagged(b"GO-RRAM-WRAP-ROOT-v1", &[&k.to_bytes()]));
-        let counter = XousEpochCounter::new(xns);
+        let counter = XousEpochCounter::new(keys.clone());
         let clock = XousClock(ticktimer::Ticktimer::new().expect("ticktimer"));
         let entropy = XousEntropy(trng::Trng::new(xns).expect("open TRNG"));
-        let ord = match crate::rram_storage::RramSlotStorage::open_with_wrap_root(conn, wrap_root) {
+        let ord = match crate::rram_storage::RramSlotStorage::open_with_wrap_root(
+            keys.clone(),
+            wrap_root,
+        ) {
             Ok(storage) => {
                 match crate::Orderer::new(storage, vault, counter, clock, entropy, cfg.clone()) {
                     Ok(ord) => ord,
@@ -770,9 +727,11 @@ mod hw {
                             "Orderer::new failed at boot ({e}); entering SafeReadOnly fallback"
                         );
                         crate::Orderer::new_safe_read_only_fallback(
-                            crate::rram_storage::RramSlotStorage::open_corrupt_fallback(conn),
+                            crate::rram_storage::RramSlotStorage::open_corrupt_fallback(
+                                keys.clone(),
+                            ),
                             XousVault::open(xns),
-                            XousEpochCounter::new(xns),
+                            XousEpochCounter::new(keys.clone()),
                             XousClock(ticktimer::Ticktimer::new().expect("ticktimer")),
                             XousEntropy(trng::Trng::new(xns).expect("open TRNG")),
                             cfg,
@@ -785,7 +744,7 @@ mod hw {
                     "RramSlotStorage::open failed at boot ({e}); entering SafeReadOnly fallback"
                 );
                 crate::Orderer::new_safe_read_only_fallback(
-                    crate::rram_storage::RramSlotStorage::open_corrupt_fallback(conn),
+                    crate::rram_storage::RramSlotStorage::open_corrupt_fallback(keys),
                     vault,
                     counter,
                     clock,
@@ -799,6 +758,8 @@ mod hw {
 
     pub struct Sh1106Oled {
         conn: xous::CID,
+        /// Working 7-bit address; 0x3C by default, 0x3D if the module is strapped there.
+        addr: u8,
     }
 
     #[rustfmt::skip]
@@ -949,18 +910,50 @@ mod hw {
             let conn = xns
                 .request_connection(bao1x_api::SERVER_NAME_BAO1X_I2C)
                 .ok()?;
-            Some(Self { conn })
+            Some(Self {
+                conn,
+                addr: super::SH1106_ADDR,
+            })
         }
 
-        /// One transaction with a known payload; `true` when the panel ACKs.
-        /// Used as the boot probe: a panel that is absent or miswired NAKs here
-        /// and is disabled for the rest of the session instead of being written
-        /// to forever.
-        pub fn probe_ack(&mut self) -> bool {
-            match self.write_cmds(&[0xAE]) {
-                Some((_, Some(bao1x_api::I2cResult::Ack(_)))) => true,
-                _ => false,
+        /// Address the panel answered on, once [`init`](Self::init) succeeded.
+        pub fn addr(&self) -> u8 {
+            self.addr
+        }
+
+        /// Initialise the controller and turn the display on.
+        ///
+        /// This replaces the old `0xAE` "probe": that command *blanked* the
+        /// panel, and nothing ever sent the init sequence afterwards, so a
+        /// healthy panel stayed black forever. A module can be strapped to
+        /// `0x3C` or `0x3D`, so both are tried; the first one that ACKs the
+        /// whole init sequence wins and is used for every later frame.
+        pub fn init(&mut self) -> bool {
+            for addr in [super::SH1106_ADDR, super::SH1106_ADDR_ALT] {
+                self.addr = addr;
+                if let Some((_, Some(bao1x_api::I2cResult::Ack(_)))) =
+                    self.write_cmds(super::SH1106_INIT_CMDS)
+                {
+                    crate::crumb(crate::diag::Tag::Display, 0x1000 | addr as u32);
+                    // The controller needs a moment after the charge pump is
+                    // enabled before the first full frame lands.
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    return true;
+                }
+                crate::crumb(crate::diag::Tag::Display, 0x2000 | addr as u32);
             }
+            false
+        }
+
+        /// Send the init sequence, then push an all-off frame so the panel comes
+        /// up known-good instead of showing stale GDDRAM noise.
+        pub fn init_and_clear(&mut self) -> bool {
+            if !self.init() {
+                return false;
+            }
+            let blank = super::Sh1106Frame::new(false);
+            let _ = self.flush_frame(&blank);
+            true
         }
 
         /// Returns the elapsed time of the slowest single I2C transaction and its
@@ -972,7 +965,7 @@ mod hw {
         ) -> Option<(std::time::Duration, Option<bao1x_api::I2cResult>)> {
             let tx = bao1x_api::I2cTransaction {
                 i2c_type: bao1x_api::I2cTransactionType::Write,
-                device: super::SH1106_ADDR,
+                device: self.addr,
                 address: 0x00, // Co=0, D/C#=0 command stream
                 data: cmds.to_vec(),
                 result: bao1x_api::I2cResult::Pending,
@@ -1024,7 +1017,7 @@ mod hw {
                 for chunk in frame.pages[p].chunks(32) {
                     let tx = bao1x_api::I2cTransaction {
                         i2c_type: bao1x_api::I2cTransactionType::Write,
-                        device: super::SH1106_ADDR,
+                        device: self.addr,
                         address: 0x40, // D/C#=1 GDDRAM data stream
                         data: chunk.to_vec(),
                         result: bao1x_api::I2cResult::Pending,
@@ -1165,10 +1158,12 @@ fn main() -> ! {
             let mut oled = hw::Sh1106Oled::connect(&xns_d);
             let mut enabled = match oled {
                 Some(ref mut o) => {
-                    // Boot ACK probe: only a panel that answers is written to.
-                    let ack = o.probe_ack();
-                    log::info!("OLED_PANEL present=true ack={ack}");
-                    ack
+                    // Init (charge pump + display ON), then prove the panel took
+                    // it by pushing a blank frame. The old code only sent 0xAE
+                    // (display OFF) and never initialised the controller.
+                    let ok = o.init_and_clear();
+                    log::info!("OLED_PANEL init=true addr=0x{:02x} ok={ok}", o.addr());
+                    ok
                 }
                 None => {
                     log::info!("OLED_PANEL present=false");
@@ -1180,23 +1175,64 @@ fn main() -> ! {
                     o.flush_frame(&render_page(ScreenPage::Recovering));
                 }
             }
+            // T5: a slow or NAKed transaction degrades the panel, it does not
+            // kill it for the rest of the session. After a backoff we re-run the
+            // init sequence and start drawing again.
+            let mut retry_at: Option<std::time::Instant> = None;
+            // Motion: the display thread replays the last page with a fresh
+            // animation tick at ~5 fps, so an idle screen still reads as live
+            // hardware. Only margin pixels move (see `apply_animation`), and
+            // every replay goes through the same slow/NAK degrade check.
+            let mut last_frame: Option<Sh1106Frame> = None;
+            let mut anim_tick: u32 = 0;
+            let mut next_anim =
+                std::time::Instant::now() + std::time::Duration::from_millis(180);
             loop {
-                if let Some(frame) = DISPLAY_MAILBOX.lock().ok().and_then(|mut g| g.take()) {
-                    if enabled {
+                let now = std::time::Instant::now();
+                if let Some(t) = retry_at {
+                    if now >= t {
+                        retry_at = None;
                         if let Some(ref mut o) = oled {
-                            let (slowest, all_ack) = o.flush_frame(&frame);
-                            if slowest > std::time::Duration::from_millis(200) || !all_ack {
-                                // One slow or NAKed transaction is enough: stop
-                                // touching the bus for the rest of the session.
-                                log::warn!(
-                                    "OLED disabled: slowest={:?} all_ack={}",
-                                    slowest,
-                                    all_ack
-                                );
-                                crate::crumb(crate::diag::Tag::Display, 0x0BAD);
-                                enabled = false;
+                            if o.init_and_clear() {
+                                log::info!("OLED recovered addr=0x{:02x}", o.addr());
+                                enabled = true;
+                            } else {
+                                retry_at = Some(now + std::time::Duration::from_secs(2));
                             }
                         }
+                    }
+                }
+                let mut flush_result: Option<(std::time::Duration, bool)> = None;
+                if let Some(frame) = DISPLAY_MAILBOX.lock().ok().and_then(|mut g| g.take()) {
+                    last_frame = Some(frame);
+                    if enabled {
+                        if let Some(ref mut o) = oled {
+                            let mut f = last_frame.unwrap();
+                            f.apply_animation(anim_tick);
+                            flush_result = Some(o.flush_frame(&f));
+                        }
+                    }
+                } else if enabled && last_frame.is_some() && now >= next_anim {
+                    anim_tick = anim_tick.wrapping_add(1);
+                    next_anim = now + std::time::Duration::from_millis(180);
+                    if let Some(ref mut o) = oled {
+                        let mut f = last_frame.unwrap();
+                        f.apply_animation(anim_tick);
+                        flush_result = Some(o.flush_frame(&f));
+                    }
+                }
+                if let Some((slowest, all_ack)) = flush_result {
+                    if slowest > std::time::Duration::from_millis(200) || !all_ack {
+                        // One slow or NAKed transaction is enough: stop
+                        // touching the bus for now, retry with backoff.
+                        log::warn!(
+                            "OLED degraded: slowest={:?} all_ack={}, retrying in 2s",
+                            slowest,
+                            all_ack
+                        );
+                        crate::crumb(crate::diag::Tag::Display, 0x0BAD);
+                        enabled = false;
+                        retry_at = Some(now + std::time::Duration::from_secs(2));
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1329,7 +1365,7 @@ fn main() -> ! {
                 );
                 #[cfg(target_os = "xous")]
                 {
-                    { if let Ok(mut e) = bio_engine.lock() { e.push_frontpanel(6u32 << 24); } }
+                    { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(6u32 << 24); } }
                     if page_mgr
                         .request(bio_frontpanel::display::trap_request(), boot_tt.elapsed_ms())
                         .is_some()
@@ -1407,19 +1443,19 @@ fn main() -> ! {
             #[cfg(target_os = "xous")]
             match &resp {
                 OrdererResponse::OkEpochOpen { .. } => {
-                    crumb(diag::Tag::Bio, 0x1001); { if let Ok(mut e) = bio_engine.lock() { e.push_frontpanel(2u32 << 24); } } crumb(diag::Tag::Bio, 0x9001);
+                    crumb(diag::Tag::Bio, 0x1001); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(2u32 << 24); } } crumb(diag::Tag::Bio, 0x9001);
                 }
                 OrdererResponse::OkReceipt { receipt } => {
                     let w_in =
                         u32::from_be_bytes(receipt.body.tx_id[0..4].try_into().unwrap_or([0; 4]));
                     let _ = witness_chan.try_send((w_in, receipt.body.epoch, receipt.body.sequence));
-                    crumb(diag::Tag::Bio, 0x1002); { if let Ok(mut e) = bio_engine.lock() { e.push_frontpanel((2u32 << 24) | ((receipt.body.accepted_count as u32) & 0xFF)); } } crumb(diag::Tag::Bio, 0x9002);
+                    crumb(diag::Tag::Bio, 0x1002); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel((2u32 << 24) | ((receipt.body.accepted_count as u32) & 0xFF)); } } crumb(diag::Tag::Bio, 0x9002);
                 }
                 OrdererResponse::OkEpochClose { close } => {
-                    crumb(diag::Tag::Bio, 0x1004); { if let Ok(mut e) = bio_engine.lock() { e.push_frontpanel((4u32 << 24) | ((close.body.accepted_count as u32) & 0xFF)); } } crumb(diag::Tag::Bio, 0x9004);
+                    crumb(diag::Tag::Bio, 0x1004); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel((4u32 << 24) | ((close.body.accepted_count as u32) & 0xFF)); } } crumb(diag::Tag::Bio, 0x9004);
                 }
                 OrdererResponse::Err { .. } => {
-                    { if let Ok(mut e) = bio_engine.lock() { e.push_frontpanel(6u32 << 24); } }
+                    { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(6u32 << 24); } }
                 }
                 _ => {}
             }

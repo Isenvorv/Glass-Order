@@ -603,16 +603,50 @@ fn cbor_err(code: u64, msg: &str) -> Vec<u8> {
     v
 }
 
-#[cfg(target_os = "xous")]
+#[cfg(any(target_os = "xous", test))]
 struct Job {
+    /// Monotonic request id; replies are matched against it so a late reply to a
+    /// timed-out job can never be delivered as the next job's answer.
+    seq: u32,
     kind: u8,
     payload: Vec<u8>,
 }
 
-#[cfg(target_os = "xous")]
+#[cfg(any(target_os = "xous", test))]
 struct JobReply {
+    seq: u32,
     kind: u8,
     payload: Vec<u8>,
+}
+
+/// Wait for the reply carrying `seq`, discarding late replies from earlier,
+/// timed-out jobs.
+///
+/// Without the sequence match a reply that arrived just after the deadline sits
+/// in the channel and is handed to the *next* request - an off-by-one reply
+/// stream that looks like data corruption to the host.
+#[cfg(any(target_os = "xous", test))]
+fn recv_for_seq(
+    rx: &std::sync::mpsc::Receiver<JobReply>,
+    seq: u32,
+    deadline_ms: u64,
+) -> Option<JobReply> {
+    let start = std::time::Instant::now();
+    let budget = std::time::Duration::from_millis(deadline_ms);
+    loop {
+        let elapsed = start.elapsed();
+        let remaining = budget.checked_sub(elapsed).unwrap_or_default();
+        let next = if remaining.is_zero() {
+            rx.try_recv().map_err(|_| ())
+        } else {
+            rx.recv_timeout(remaining).map_err(|_| ())
+        };
+        match next {
+            Ok(reply) if reply.seq == seq => return Some(reply),
+            Ok(_stale) => continue, // late reply from a timed-out job: drop it
+            Err(_) => return None,
+        }
+    }
 }
 
 /// The worker owns the ordererd connection and the big IPC buffer, so a stuck
@@ -643,6 +677,7 @@ fn spawn_worker(
             state.store(bulkhead::State::Idle.as_u8(), Ordering::SeqCst);
             if rep_tx
                 .send(JobReply {
+                    seq: job.seq,
                     kind: job.kind,
                     payload,
                 })
@@ -719,11 +754,14 @@ fn request_reboot() {
     log::warn!("reboot requested after a stuck request");
 }
 
+/// Host build: the escalation policy is unit-tested, the reboot itself is not.
+#[cfg(not(target_os = "xous"))]
+fn request_reboot() {}
+
 #[cfg(target_os = "xous")]
 fn run_transport(ordererd_conn: xous::CID, ipc_buf: Box<PageAlignedBuf>, diag_sid: xous::SID) -> ! {
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
     use usb_bao1x::UsbHid;
 
     let usb = UsbHid::new();
@@ -737,7 +775,9 @@ fn run_transport(ordererd_conn: xous::CID, ipc_buf: Box<PageAlignedBuf>, diag_si
     ));
     spawn_diag_drain(diag_sid, Arc::clone(&ring));
     let mut last = String::from("none");
-    let mut stuck_rounds: u32 = 0;
+    let mut next_seq: u32 = 1;
+    let mut stuck_since: Option<u64> = None;
+    let mut rebooted = false;
 
     let mut rx = Vec::new();
     let mut expected_len: Option<usize> = None;
@@ -824,55 +864,91 @@ fn run_transport(ordererd_conn: xous::CID, ipc_buf: Box<PageAlignedBuf>, diag_si
                 continue;
             }
             let st = bulkhead::State::from_u8(state.load(Ordering::SeqCst));
-            if !st.can_dispatch() {
-                last = format!("refused:{}", st.as_str());
-                send_hid_frame(&usb, TYPE_CUSTOM, &cbor_err(99, "ordererd busy; check diag"));
-                continue;
-            }
-            let kind = frame[0];
-            last = format!("type={kind:02x} len={}", frame.len() - 1);
-            if job_tx
-                .send(Job {
-                    kind,
-                    payload: frame[1..].to_vec(),
-                })
-                .is_err()
-            {
-                state.store(bulkhead::State::Dead.as_u8(), Ordering::SeqCst);
+            if st == bulkhead::State::Dead {
+                last = String::from("refused:DEAD");
                 send_hid_frame(&usb, TYPE_CUSTOM, &cbor_err(97, "ordererd worker gone"));
                 continue;
             }
-            match job_rx.recv_timeout(Duration::from_millis(bulkhead::DEADLINE_MS)) {
-                Ok(reply) => send_hid_frame(&usb, reply.kind, &reply.payload),
-                Err(_) => {
-                    // Distinguish "still working" from "finished just after the
-                    // deadline": a late reply means ordererd is alive again, so
-                    // the state must go back to IDLE, not stay STUCK forever.
-                    match job_rx.try_recv() {
-                        Ok(reply) => {
-                            state.store(bulkhead::State::Idle.as_u8(), Ordering::SeqCst);
-                            stuck_rounds = 0;
-                            send_hid_frame(&usb, reply.kind, &reply.payload);
+            // A STUCK worker is not a dead device: still try to dispatch, because
+            // the worker may have finished and gone Idle since the last timeout.
+            // A single timeout can no longer refuse every later request forever.
+            let kind = frame[0];
+            let seq = next_seq;
+            next_seq = next_seq.wrapping_add(1);
+            last = format!("type={kind:02x} len={} seq={seq}", frame.len() - 1);
+            let dispatched = job_tx.try_send(Job {
+                seq,
+                kind,
+                payload: frame[1..].to_vec(),
+            });
+            if let Err(e) = dispatched {
+                use std::sync::mpsc::TrySendError;
+                match e {
+                    TrySendError::Full(_) => {
+                        // The worker is still inside the previous call. Do not
+                        // queue behind it: answer now, keep the device alive.
+                        state.store(bulkhead::State::Stuck.as_u8(), Ordering::SeqCst);
+                        if stuck_since.is_none() {
+                            stuck_since = Some(now_ms);
                         }
-                        Err(_) => {
-                            state.store(bulkhead::State::Stuck.as_u8(), Ordering::SeqCst);
-                            stuck_rounds += 1;
-                            if stuck_rounds >= 5 {
-                                // ~15 s stuck: recover the device instead of
-                                // leaving it dead until someone replugs it.
-                                request_reboot();
-                                stuck_rounds = 0;
-                            }
-                            last = format!("{last} STUCK");
-                            send_hid_frame(
-                                &usb,
-                                TYPE_CUSTOM,
-                                &cbor_err(98, "ordererd did not answer in time; check diag"),
-                            );
-                        }
+                        last = format!("{last} BUSY");
+                        send_hid_frame(
+                            &usb,
+                            TYPE_CUSTOM,
+                            &cbor_err(99, "ordererd busy; previous request still in flight"),
+                        );
+                    }
+                    TrySendError::Disconnected(_) => {
+                        state.store(bulkhead::State::Dead.as_u8(), Ordering::SeqCst);
+                        send_hid_frame(&usb, TYPE_CUSTOM, &cbor_err(97, "ordererd worker gone"));
                     }
                 }
+                maybe_request_reboot(now_ms, &mut stuck_since, &mut rebooted);
+                continue;
             }
+            match recv_for_seq(&job_rx, seq, bulkhead::DEADLINE_MS) {
+                Some(reply) => {
+                    state.store(bulkhead::State::Idle.as_u8(), Ordering::SeqCst);
+                    stuck_since = None;
+                    send_hid_frame(&usb, reply.kind, &reply.payload);
+                }
+                None => {
+                    state.store(bulkhead::State::Stuck.as_u8(), Ordering::SeqCst);
+                    if stuck_since.is_none() {
+                        stuck_since = Some(now_ms);
+                    }
+                    last = format!("{last} STUCK");
+                    send_hid_frame(
+                        &usb,
+                        TYPE_CUSTOM,
+                        &cbor_err(98, "ordererd did not answer in time; check diag"),
+                    );
+                    // Self-recovery: a device that has been stuck for longer
+                    // than any legitimate write gets a warm reboot instead of
+                    // waiting for a human to replug it. The journal is
+                    // crash-consistent, so this is safe by construction.
+                    maybe_request_reboot(now_ms, &mut stuck_since, &mut rebooted);
+                }
+            }
+        }
+    }
+}
+
+/// Ask the HAL to warm-reboot after this long with a wedged request path.
+const STUCK_REBOOT_MS: u64 = 20_000;
+
+fn maybe_request_reboot(
+    now_ms: u64,
+    stuck_since: &mut Option<u64>,
+    rebooted: &mut bool,
+) {
+    if *rebooted {
+        return;
+    }
+    if let Some(t0) = *stuck_since {
+        if now_ms.saturating_sub(t0) >= STUCK_REBOOT_MS {
+            *rebooted = true;
+            request_reboot();
         }
     }
 }
@@ -902,5 +978,55 @@ fn main() -> ! {
     {
         let mut ipc_buf = ipc_buf;
         run_transport(ordererd_conn, &mut ipc_buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A reply left over from a request that already timed out must never be
+    /// handed to the next request: that off-by-one reply stream looks like
+    /// corruption at the host.
+    #[test]
+    fn late_reply_for_a_timed_out_job_is_not_delivered_to_the_next_request() {
+        let (tx, rx) = std::sync::mpsc::channel::<JobReply>();
+        tx.send(JobReply {
+            seq: 1,
+            kind: 9,
+            payload: vec![1],
+        })
+        .unwrap();
+        tx.send(JobReply {
+            seq: 2,
+            kind: 9,
+            payload: vec![2],
+        })
+        .unwrap();
+        let got = recv_for_seq(&rx, 2, 500).expect("reply for seq 2");
+        assert_eq!(got.seq, 2);
+        assert_eq!(got.payload, vec![2]);
+    }
+
+    #[test]
+    fn missing_reply_times_out_and_reports_none() {
+        let (_tx, rx) = std::sync::mpsc::channel::<JobReply>();
+        let t0 = Instant::now();
+        assert!(recv_for_seq(&rx, 7, 80).is_none());
+        assert!(t0.elapsed() >= Duration::from_millis(80));
+    }
+
+    #[test]
+    fn reboot_escalation_fires_once_after_the_stuck_window() {
+        let mut since = Some(1_000u64);
+        let mut rebooted = false;
+        maybe_request_reboot(1_000 + STUCK_REBOOT_MS - 1, &mut since, &mut rebooted);
+        assert!(!rebooted, "must not fire before the window");
+        maybe_request_reboot(1_000 + STUCK_REBOOT_MS, &mut since, &mut rebooted);
+        assert!(rebooted, "must fire at the window");
+        let mut seen = rebooted;
+        maybe_request_reboot(1_000 + STUCK_REBOOT_MS * 3, &mut since, &mut seen);
+        assert!(seen, "must not re-arm after firing");
     }
 }

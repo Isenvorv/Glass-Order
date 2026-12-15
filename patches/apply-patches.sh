@@ -7,6 +7,10 @@ set -euo pipefail
 #   0002-xous-core-xtask-app-paths.patch - `cargo xtask` app-path parsing fix
 #                                          (absolute Windows paths used to be
 #                                          mis-parsed and silently deduplicated away)
+#   0003-xous-core-bounded-i2c-udma.patch - bounded UDMA wait in the I2C HAL: a
+#                                          stuck bus used to hang the single
+#                                          threaded HAL server (and with it the
+#                                          one-way counter and TRNG) forever
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 XOUS_DIR="${1:-$(cd "$ROOT/.." && pwd)/xous-core}"
 EXPECTED_REV="d1d4b9bca"
