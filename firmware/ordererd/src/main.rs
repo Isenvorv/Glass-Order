@@ -818,7 +818,6 @@ mod hw {
     pub struct BioNotaryEngine {
         witness_tx: Option<bao1x_hal::bio::CoreCsr>,
         witness_rx: Option<bao1x_hal::bio::CoreCsr>,
-        panel_tx: Option<bao1x_hal::bio::CoreCsr>,
         _witness_grant: Option<bao1x_api::bio_resources::ResourceGrant>,
         _panel_grant: Option<bao1x_api::bio_resources::ResourceGrant>,
     }
@@ -838,7 +837,6 @@ mod hw {
             let mut engine = Self {
                 witness_tx: None,
                 witness_rx: None,
-                panel_tx: None,
                 _witness_grant: None,
                 _panel_grant: None,
             };
@@ -904,14 +902,11 @@ mod hw {
                     )
                     .is_ok()
                 {
-                    if let Ok(Some(tx_h)) = unsafe { bio.get_core_handle(Fifo::Fifo0) } {
-                        let _ = bio.set_core_run_state(&grant, true);
-                        engine.panel_tx = Some(CoreCsr::from_handle(&tx_h));
-                        engine._panel_grant = Some(grant);
-                        log::info!("BIO Core 1 (frontpanel PB4/PB5) active in ordererd");
-                    } else {
-                        let _ = bio.release_resources(grant.grant_id);
-                    }
+                    // The core runs its own heartbeat program; ordererd never
+                    // writes its FIFO (a TX write can wait on the core forever).
+                    let _ = bio.set_core_run_state(&grant, true);
+                    engine._panel_grant = Some(grant);
+                    log::info!("BIO Core 1 (frontpanel PB4/PB5) active in ordererd");
                 } else {
                     let _ = bio.release_resources(grant.grant_id);
                 }
@@ -944,17 +939,7 @@ mod hw {
             Some(rx.csr.r(bio_bdma::SFR_RXF2))
         }
 
-        pub fn push_frontpanel(&mut self, word: u32) {
-            use utralib::utra::bio_bdma;
-            if let Some(ref mut tx) = self.panel_tx {
-                // Never block the request thread on a decorative strobe: only
-                // enqueue when FIFO0 is empty, otherwise drop the word. A dead
-                // or stalled frontpanel core must not wedge the reply path.
-                if tx.csr.rf(bio_bdma::SFR_FLEVEL_PCLK_REGFIFO_LEVEL0) == 0 {
-                    tx.csr.wo(bio_bdma::SFR_TXF0, word);
-                }
-            }
-        }
+
     }
 
     impl Sh1106Oled {
@@ -1398,7 +1383,6 @@ fn main() -> ! {
                 );
                 #[cfg(target_os = "xous")]
                 {
-                    { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(6u32 << 24); } }
                     if page_mgr
                         .request(bio_frontpanel::display::trap_request(), boot_tt.elapsed_ms())
                         .is_some()
@@ -1480,28 +1464,13 @@ fn main() -> ! {
                     message: "request exceeds IPC buffer".into(),
                 }
             };
-            #[cfg(target_os = "xous")]
-            crate::crumb(diag::Tag::Reply, 0x0010);
-            #[cfg(target_os = "xous")]
-            match &resp {
-                OrdererResponse::OkEpochOpen { .. } => {
-                    crumb(diag::Tag::Bio, 0x1001); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(2u32 << 24); } } crumb(diag::Tag::Bio, 0x9001);
-                }
-                OrdererResponse::OkReceipt { receipt } => {
-                    let w_in =
-                        u32::from_be_bytes(receipt.body.tx_id[0..4].try_into().unwrap_or([0; 4]));
-                    let _ = witness_chan.try_send((w_in, receipt.body.epoch, receipt.body.sequence));
-                    crumb(diag::Tag::Bio, 0x1002); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel((2u32 << 24) | ((receipt.body.accepted_count as u32) & 0xFF)); } } crumb(diag::Tag::Bio, 0x9002);
-                }
-                OrdererResponse::OkEpochClose { close } => {
-                    crumb(diag::Tag::Bio, 0x1004); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel((4u32 << 24) | ((close.body.accepted_count as u32) & 0xFF)); } } crumb(diag::Tag::Bio, 0x9004);
-                }
-                OrdererResponse::Err { code, .. } => {
-                    crumb(diag::Tag::Bio, 0xE000 | (*code as u32 & 0xFF));
-                    { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(6u32 << 24); } }
-                    crumb(diag::Tag::Bio, 0xEE00 | (*code as u32 & 0xFF));
-                }
-                _ => {}
+            // Witness work is queued off the reply path on purpose; nothing
+            // here touches BIO registers directly (a TX FIFO write can wait on
+            // the core forever and wedge the reply - proven on hardware).
+            if let OrdererResponse::OkReceipt { receipt } = &resp {
+                let w_in =
+                    u32::from_be_bytes(receipt.body.tx_id[0..4].try_into().unwrap_or([0; 4]));
+                let _ = witness_chan.try_send((w_in, receipt.body.epoch, receipt.body.sequence));
             }
             #[cfg(target_os = "xous")]
             {
