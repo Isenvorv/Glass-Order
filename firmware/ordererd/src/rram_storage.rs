@@ -376,6 +376,7 @@ pub struct XousSlotBackend {
 #[cfg(target_os = "xous")]
 impl SlotBackend for XousSlotBackend {
     fn read_slot(&self, index: usize) -> Result<[u8; SLOT_BYTES], StorageError> {
+        crate::crumb(crate::diag::Tag::KeysRead, index as u32);
         let mut buf = xous_ipc::Buffer::into_buf(AppKey::ReadRequest {
             guard: APPKEY_GUARD,
             index,
@@ -394,6 +395,7 @@ impl SlotBackend for XousSlotBackend {
     }
 
     fn write_slot(&mut self, index: usize, data: &[u8; SLOT_BYTES]) -> Result<(), StorageError> {
+        crate::crumb(crate::diag::Tag::KeysWrite, index as u32);
         let mut buf = xous_ipc::Buffer::into_buf(AppKey::Write {
             guard: APPKEY_GUARD,
             index,

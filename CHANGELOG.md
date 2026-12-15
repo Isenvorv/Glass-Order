@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- **Fix (`ordererd`, board-verified hang)**: the BIO witness FIFO poll and the SH1106 I2C flush ran
+  synchronously in the request path, before the reply was sent. On physical silicon the first
+  `SubmitCell` on the post-upgrade firmware never answered (the intent was already journaled and
+  synced, so no data was lost, but the device stopped responding until power-cycled). Both now run on
+  dedicated background threads fed by bounded channels (`sync_channel`, drop-if-full): the witness is a
+  best-effort proof log, the panel flush is cosmetic, and neither can block, delay, or fault the
+  request/reply loop. Frontpanel LED pushes stay on the request path (single CSR writes that were
+  exercised successfully on every open/close). `BioNotaryEngine` gained an explicit `unsafe impl Send`
+  justified by the `Arc<Mutex<..>>` serialization of all CSR access.
 - **Fix (`firmware/bio-frontpanel`)**: the Version 3-L QR encoder wrote format-information bits onto the
   timing pattern (`6,8`) and mapped them LSB-first, so the on-OLED `58x58` `GO1C` QR could not be decoded.
   It now uses the ISO/IEC 18004 format coordinates with MSB-first bit order, supports all eight mask

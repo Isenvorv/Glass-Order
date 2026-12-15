@@ -20,6 +20,41 @@
 ## 2. First-Time Board Check (`audit` BEFORE flashing!)
 > **WARNING:** Flashing any self-built (developer-key-signed) `.uf2` image permanently erases factory secrets and increments the `DEVELOPER_MODE` one-way counter. Run `audit` in `boot1` first and save the output.
 
+**If the board is new to you**, connect it, and read the boot ROM/recovery console before writing anything:
+
+```bash
+glassctl --hid audit > board-audit.txt    # board type, boot partitions, semver, serial, posture counters
+```
+
+Keep that file: it is the only record of the factory state. Once a developer image has been flashed the
+`DEVELOPER MODE` counter cannot be rewound, so the warning is not a formality.
+
+**Flashing a build you just made** (the board must be in UF2 mode: a `BAOCHIP` drive appears and the USB
+device shows `1d50:6196`):
+
+1. Put the board in UF2 mode (reset it while holding the button, or use `bao1x-boot` if the loader is
+   already running). `F:\` (or `/media/<user>/BAOCHIP`) must be empty except `System Volume Information`.
+2. Copy the three images **in this order**, waiting for the drive to disappear and come back between them —
+   the bootloader consumes each file, flashes it, and reboots:
+
+   ```powershell
+   Copy-Item <build>\loader.uf2 F:\ ;  # wait for F:\ to return
+   Copy-Item <build>\xous.uf2   F:\ ;  # wait for F:\ to return
+   Copy-Item <build>\apps.uf2   F:\    # board reboots into Xous
+   ```
+
+3. After the last reboot the board enumerates as `1d50:6197` and the runtime console is
+   `COM3` (Linux: `/dev/ttyACM0`) at **1 Mbaud**. `glassctl --hid ping` must answer before anything else:
+
+   ```bash
+   glassctl --hid ping
+   glassctl --hid status        # confirms epoch counter + state after the flash
+   ```
+
+4. **Every close burns one epoch of the hardware one-way counter** (`OWC 128`, `Epoch` mode, never
+   resets). Budget epochs, not flashes: provision once, run the shortest epoch that proves the point.
+
+
 ## 3. Board RRAM Budget
 Hardware RRAM journal slots (`146..1536`, `1,390` slots total) hold **at most `64` intents in Epoch 1 + `~18` intents in Epoch 2 (`82` total)** (`4` prov + `15` open + `64×16` + `18` close = `1,061` slots in Epoch 1, leaving `329` slots for Epoch 2), and hardware OWC slot `128` **never resets** (`dev_archive_reset` is disabled in hardware `Epoch` mode):
 - Run rehearsals in `XOUS-HOSTED` (`cargo xtask dabao-emu`) against temporary directories.
