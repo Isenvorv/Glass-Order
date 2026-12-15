@@ -151,10 +151,6 @@ without it, pass paths relative to `../xous-core` or the second app can be dropp
 
 ---
 
-## License
-
-[LICENSE](LICENSE)
-
 ## Case study: the write-path wedge
 
 **Symptom.** Every write op (open/intent/close/bench) hangs and never replies; afterwards all requests die until replug (`BOARD-TESTED`, prior session). Read-only ops never hang. The flight recorder's last executed breadcrumb is the keystore OWC read inside the op, with nothing after it. In the one observed case, the next boot showed epoch 8 `Closed` - the journal tail was unchanged, so nothing committed and the hang is before `append_record` completes, or in the reply path. The witness sits in that window and its FIFO exchange has no deadline; it is the leading candidate, unconfirmed.
