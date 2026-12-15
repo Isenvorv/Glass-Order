@@ -151,7 +151,4 @@ without it, pass paths relative to `../xous-core` or the second app can be dropp
 
 ---
 
-## License
-
-[LICENSE](LICENSE)
 
