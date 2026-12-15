@@ -924,6 +924,13 @@ mod hw {
             use utralib::utra::bio_bdma;
             let (tx, rx) = (self.witness_tx.as_mut()?, self.witness_rx.as_ref()?);
             crate::crumb(crate::diag::Tag::Bio, 1);
+            // Same rule as the frontpanel FIFO: a full TX FIFO would block this
+            // thread on the MMIO write. Drop the exchange instead - the witness
+            // is advisory and the notary reply must never wait on it.
+            if tx.csr.rf(bio_bdma::SFR_FLEVEL_PCLK_REGFIFO_LEVEL1) != 0 {
+                crate::crumb(crate::diag::Tag::Bio, 0x8000_0003);
+                return None;
+            }
             tx.csr.wo(bio_bdma::SFR_TXF1, tx_word);
             let mut spins = 0u32;
             while rx.csr.rf(bio_bdma::SFR_FLEVEL_PCLK_REGFIFO_LEVEL2) == 0 {
@@ -940,7 +947,12 @@ mod hw {
         pub fn push_frontpanel(&mut self, word: u32) {
             use utralib::utra::bio_bdma;
             if let Some(ref mut tx) = self.panel_tx {
-                tx.csr.wo(bio_bdma::SFR_TXF0, word);
+                // Never block the request thread on a decorative strobe: only
+                // enqueue when FIFO0 is empty, otherwise drop the word. A dead
+                // or stalled frontpanel core must not wedge the reply path.
+                if tx.csr.rf(bio_bdma::SFR_FLEVEL_PCLK_REGFIFO_LEVEL0) == 0 {
+                    tx.csr.wo(bio_bdma::SFR_TXF0, word);
+                }
             }
         }
     }
@@ -1448,10 +1460,17 @@ fn main() -> ! {
                     let r = dispatch_or_busy(guard.as_mut(), &slice[..req_len]);
                     if matches!(r, OrdererResponse::OkPong) && !first_ping_logged {
                         first_ping_logged = true;
+                        // crumb, not log: log IPC can block the request thread.
                         #[cfg(target_os = "xous")]
-                        log::info!("BOOT_TO_FIRST_PING_MS={}", boot_tt.elapsed_ms());
+                        crate::crumb(
+                            diag::Tag::Boot,
+                            0xB000 | (boot_tt.elapsed_ms() as u32 & 0xFFF),
+                        );
                         #[cfg(not(target_os = "xous"))]
-                        log::info!("BOOT_TO_FIRST_PING_MS={}", boot_inst.elapsed().as_millis());
+                        crate::crumb(
+                            diag::Tag::Boot,
+                            0xB000 | (boot_inst.elapsed().as_millis() as u32 & 0xFFF),
+                        );
                     }
                     r
                 }
@@ -1463,6 +1482,7 @@ fn main() -> ! {
             };
             #[cfg(target_os = "xous")]
             crate::crumb(diag::Tag::Reply, 0x0010);
+            #[cfg(target_os = "xous")]
             match &resp {
                 OrdererResponse::OkEpochOpen { .. } => {
                     crumb(diag::Tag::Bio, 0x1001); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(2u32 << 24); } } crumb(diag::Tag::Bio, 0x9001);
@@ -1476,8 +1496,10 @@ fn main() -> ! {
                 OrdererResponse::OkEpochClose { close } => {
                     crumb(diag::Tag::Bio, 0x1004); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel((4u32 << 24) | ((close.body.accepted_count as u32) & 0xFF)); } } crumb(diag::Tag::Bio, 0x9004);
                 }
-                OrdererResponse::Err { .. } => {
+                OrdererResponse::Err { code, .. } => {
+                    crumb(diag::Tag::Bio, 0xE000 | (*code as u32 & 0xFF));
                     { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(6u32 << 24); } }
+                    crumb(diag::Tag::Bio, 0xEE00 | (*code as u32 & 0xFF));
                 }
                 _ => {}
             }
@@ -1487,7 +1509,8 @@ fn main() -> ! {
                     // A leased overlay (receipt, refusal, alert) that has expired
                     // falls back to the last real device state.
                     if page_mgr.tick(now).is_some() {
-                        log::info!("OLED_PAGE=Restore open={}", last_open);
+                        // crumb, not log: log IPC can block the request thread.
+                        crate::crumb(diag::Tag::Display, 0x0040 | last_open as u32);
                         if last_open {
                             post_page(render_page(ScreenPage::Book {
                                 epoch: last_epoch,
@@ -1606,10 +1629,10 @@ fn main() -> ! {
                                     receipt.body.transcript_root[30],
                                     receipt.body.transcript_root[31],
                                 );
-                                log::info!(
-                                    "OLED_PAGE=ReceiptLocator epoch={} seq={}",
-                                    receipt.body.epoch,
-                                    receipt.body.sequence
+                                // crumb, not log: log IPC can block the request thread.
+                                crate::crumb(
+                                    diag::Tag::Display,
+                                    0x0050 | ((receipt.body.sequence as u32) & 0xFF),
                                 );
                                 if let Some(qr) = bio_frontpanel::qr_v3::encode_v3_alnum(loc.as_bytes())
                                 {
@@ -1661,10 +1684,10 @@ fn main() -> ! {
                                     )],
                                 );
                                 let c_words = close_code_words(&c_hash);
-                                log::info!(
-                                    "OLED_PAGE=Sealed epoch={} notes={}",
-                                    close.body.epoch,
-                                    close.body.accepted_count
+                                // crumb, not log: log IPC can block the request thread.
+                                crate::crumb(
+                                    diag::Tag::Display,
+                                    0x0060 | ((close.body.accepted_count as u32) & 0xFF),
                                 );
                                 post_page(render_page(ScreenPage::Sealed {
                                     epoch: close.body.epoch,
