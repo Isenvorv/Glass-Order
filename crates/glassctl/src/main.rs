@@ -346,9 +346,18 @@ fn call_raw_payload(cli: &Cli, payload: &[u8]) -> Result<Vec<u8>, String> {
     call_raw_typed(cli, TYPE_CUSTOM, payload)
 }
 
+/// One process-wide device lock. The transport carries a single request at a
+/// time and has no way to demultiplex replies, so two concurrent callers (for
+/// example the web UI's status poll and a button action served by the bridge)
+/// would each read the other's reply; the sequence-tagged bulkhead drops the
+/// mismatch and the loser waits until its timeout. Serializing here keeps the
+/// wire one-in-one-out without changing any protocol behavior.
+static DEVICE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Send one frame with an explicit type byte and return the reply payload
 /// (the type byte is stripped). `TYPE_DIAG` is answered by `hostlink` itself.
 fn call_raw_typed(cli: &Cli, frame_type: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let _device = DEVICE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let frame_len = (1 + payload.len()) as u32;
     let mut frame = Vec::with_capacity(4 + 1 + payload.len());
     frame.extend_from_slice(&frame_len.to_be_bytes());
