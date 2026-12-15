@@ -57,6 +57,11 @@ impl KeysLink {
     ///
     /// A full queue means the broker is still inside a previous call, which is
     /// reported immediately instead of queueing behind a stall.
+    ///
+    /// The wait polls with `try_recv` instead of using `recv_timeout`: on Xous
+    /// the timed wait does not reliably return at the deadline (observed
+    /// blocking indefinitely), which would defeat the entire point of this
+    /// broker. Polling is bounded by construction.
     pub fn call(&self, job: Job, deadline: Duration) -> Result<Done, String> {
         let (reply_tx, reply_rx) = sync_channel(1);
         {
@@ -74,13 +79,24 @@ impl KeysLink {
                 }
             }
         }
-        match reply_rx.recv_timeout(deadline) {
-            Ok(Ok(done)) => Ok(done),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(format!(
-                "keystore did not answer within {} ms (call timed out; device stays up)",
-                deadline.as_millis()
-            )),
+        let started = std::time::Instant::now();
+        loop {
+            match reply_rx.try_recv() {
+                Ok(Ok(done)) => return Ok(done),
+                Ok(Err(e)) => return Err(e),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    return Err("keystore broker stopped".into())
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if started.elapsed() >= deadline {
+                        return Err(format!(
+                            "keystore did not answer within {} ms (call timed out; device stays up)",
+                            deadline.as_millis()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
         }
     }
 

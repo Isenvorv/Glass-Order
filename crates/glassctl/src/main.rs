@@ -365,6 +365,16 @@ fn call_raw_typed(cli: &Cli, frame_type: u8, payload: &[u8]) -> Result<Vec<u8>, 
             pkt[1..1 + chunk.len()].copy_from_slice(chunk);
             dev.write(&pkt).map_err(|e| format!("hid write: {e}"))?;
         }
+        // Opt-in wire trace (`GLASSCTL_HID_TRACE=1`): timestamp every report so a
+        // wedge can be attributed to device-silence vs client parsing.
+        let trace = std::env::var_os("GLASSCTL_HID_TRACE").is_some();
+        let t00 = std::time::Instant::now();
+        if trace {
+            eprintln!(
+                "[hid-trace] wrote frame type=0x{frame_type:02x} len={}",
+                frame.len()
+            );
+        }
         let mut rx = Vec::new();
         let mut expected_len: Option<usize> = None;
         loop {
@@ -375,6 +385,14 @@ fn call_raw_typed(cli: &Cli, frame_type: u8, payload: &[u8]) -> Result<Vec<u8>, 
                 // path. Wait generously for the first chunk.
                 .read_timeout(&mut buf, 120_000)
                 .map_err(|e| format!("hid read: {e}"))?;
+            if trace {
+                eprintln!(
+                    "[hid-trace] +{}ms read n={} head={:02x?}",
+                    t00.elapsed().as_millis(),
+                    n,
+                    &buf[..n.min(10)]
+                );
+            }
             if n == 0 {
                 return Err("hid read timeout".into());
             }

@@ -621,14 +621,68 @@ mod hw {
         }
     }
 
-    pub struct XousEntropy(trng::Trng);
+    /// TRNG via a broker thread with a polling deadline, for the same reason
+    /// as the keystore broker: `fill_buf` is a blocking lend_mut with no
+    /// timeout of its own, and epoch-open is the first caller. A stalled TRNG
+    /// must become a typed error here, not a wedged request thread. Polling
+    /// (not recv_timeout) because Xous's timed wait is unreliable.
+    pub struct XousEntropy {
+        tx: std::sync::mpsc::SyncSender<(
+            usize,
+            std::sync::mpsc::SyncSender<Result<Vec<u32>, String>>,
+        )>,
+    }
+
+    impl XousEntropy {
+        pub fn new(xns: &xous_names::XousNames) -> Self {
+            let trng = trng::Trng::new(xns).expect("open TRNG");
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(
+                usize,
+                std::sync::mpsc::SyncSender<Result<Vec<u32>, String>>,
+            )>(1);
+            std::thread::spawn(move || {
+                while let Ok((n, reply)) = rx.recv() {
+                    let mut words = vec![0u32; n];
+                    let r = trng
+                        .fill_buf(&mut words)
+                        .map(|_| words)
+                        .map_err(|e| format!("trng: {e:?}"));
+                    let _ = reply.try_send(r);
+                }
+            });
+            Self { tx }
+        }
+    }
+
     impl Entropy for XousEntropy {
         fn fill_random(&mut self, out: &mut [u8]) -> Result<(), StorageError> {
+            use std::sync::mpsc::TryRecvError;
             crate::crumb(crate::diag::Tag::Trng, out.len() as u32);
-            let mut words = vec![0u32; (out.len() + 3) / 4];
-            self.0
-                .fill_buf(&mut words)
-                .map_err(|e| StorageError::Corrupt(format!("trng: {e:?}")))?;
+            let n_words = (out.len() + 3) / 4;
+            let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+            self.tx
+                .try_send((n_words, reply_tx))
+                .map_err(|_| StorageError::Corrupt("trng broker busy/stopped".into()))?;
+            let deadline = std::time::Duration::from_millis(2_500);
+            let started = std::time::Instant::now();
+            let words = loop {
+                match reply_rx.try_recv() {
+                    Ok(Ok(words)) => break words,
+                    Ok(Err(e)) => return Err(StorageError::Corrupt(e)),
+                    Err(TryRecvError::Disconnected) => {
+                        return Err(StorageError::Corrupt("trng broker stopped".into()))
+                    }
+                    Err(TryRecvError::Empty) => {
+                        if started.elapsed() >= deadline {
+                            return Err(StorageError::Corrupt(
+                                "trng did not answer within 2500 ms (call timed out; device stays up)"
+                                    .into(),
+                            ));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+            };
             crate::crumb(crate::diag::Tag::Trng, 0x8000_0000 | out.len() as u32);
             for (i, chunk) in out.chunks_mut(4).enumerate() {
                 let b = words[i].to_le_bytes();
@@ -714,7 +768,7 @@ mod hw {
             .map(|k| super::sha256_tagged(b"GO-RRAM-WRAP-ROOT-v1", &[&k.to_bytes()]));
         let counter = XousEpochCounter::new(keys.clone());
         let clock = XousClock(ticktimer::Ticktimer::new().expect("ticktimer"));
-        let entropy = XousEntropy(trng::Trng::new(xns).expect("open TRNG"));
+        let entropy = XousEntropy::new(xns);
         let ord = match crate::rram_storage::RramSlotStorage::open_with_wrap_root(
             keys.clone(),
             wrap_root,
@@ -733,7 +787,7 @@ mod hw {
                             XousVault::open(xns),
                             XousEpochCounter::new(keys.clone()),
                             XousClock(ticktimer::Ticktimer::new().expect("ticktimer")),
-                            XousEntropy(trng::Trng::new(xns).expect("open TRNG")),
+                            XousEntropy::new(xns),
                             cfg,
                         )
                     }
@@ -1179,14 +1233,6 @@ fn main() -> ! {
             // kill it for the rest of the session. After a backoff we re-run the
             // init sequence and start drawing again.
             let mut retry_at: Option<std::time::Instant> = None;
-            // Motion: the display thread replays the last page with a fresh
-            // animation tick at ~5 fps, so an idle screen still reads as live
-            // hardware. Only margin pixels move (see `apply_animation`), and
-            // every replay goes through the same slow/NAK degrade check.
-            let mut last_frame: Option<Sh1106Frame> = None;
-            let mut anim_tick: u32 = 0;
-            let mut next_anim =
-                std::time::Instant::now() + std::time::Duration::from_millis(180);
             loop {
                 let now = std::time::Instant::now();
                 if let Some(t) = retry_at {
@@ -1204,21 +1250,10 @@ fn main() -> ! {
                 }
                 let mut flush_result: Option<(std::time::Duration, bool)> = None;
                 if let Some(frame) = DISPLAY_MAILBOX.lock().ok().and_then(|mut g| g.take()) {
-                    last_frame = Some(frame);
                     if enabled {
                         if let Some(ref mut o) = oled {
-                            let mut f = last_frame.unwrap();
-                            f.apply_animation(anim_tick);
-                            flush_result = Some(o.flush_frame(&f));
+                            flush_result = Some(o.flush_frame(&frame));
                         }
-                    }
-                } else if enabled && last_frame.is_some() && now >= next_anim {
-                    anim_tick = anim_tick.wrapping_add(1);
-                    next_anim = now + std::time::Duration::from_millis(180);
-                    if let Some(ref mut o) = oled {
-                        let mut f = last_frame.unwrap();
-                        f.apply_animation(anim_tick);
-                        flush_result = Some(o.flush_frame(&f));
                     }
                 }
                 if let Some((slowest, all_ack)) = flush_result {

@@ -631,20 +631,24 @@ fn recv_for_seq(
     seq: u32,
     deadline_ms: u64,
 ) -> Option<JobReply> {
+    use std::sync::mpsc::TryRecvError;
+    // Polling wait, deliberately NOT `recv_timeout`: on Xous the timed-wait
+    // path blocks far beyond (observed: forever) the requested duration,
+    // which wedged this thread - and with it ping/diag - on the first
+    // timed-out job. try_recv + a short sleep is bound by construction.
     let start = std::time::Instant::now();
     let budget = std::time::Duration::from_millis(deadline_ms);
     loop {
-        let elapsed = start.elapsed();
-        let remaining = budget.checked_sub(elapsed).unwrap_or_default();
-        let next = if remaining.is_zero() {
-            rx.try_recv().map_err(|_| ())
-        } else {
-            rx.recv_timeout(remaining).map_err(|_| ())
-        };
-        match next {
+        match rx.try_recv() {
             Ok(reply) if reply.seq == seq => return Some(reply),
             Ok(_stale) => continue, // late reply from a timed-out job: drop it
-            Err(_) => return None,
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {
+                if start.elapsed() >= budget {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
         }
     }
 }
