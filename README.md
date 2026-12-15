@@ -141,7 +141,7 @@ without it, pass paths relative to `../xous-core` or the second app can be dropp
   markdown passes. Honest statements of a limitation are deliberately not flagged — mark the line
   `claims-lint:allow` when a flagged word is intentional, and add the word to
   `scripts/claims-lint.sh` when the project genuinely wants it banned.
-- **Previously verified on physical Dabao silicon (`GH52HY`):** TRNG provisioning, RRAM persistence & `5×` USB power-cut recovery (`OWC 128`), `PID 9 → PID 8` `Sv32 LoadPageFault` & Keystore/I²C/IOX/BIO ACL denials, `smoke-runner` BIO ladder (`witness-bench`, `bio-panel`, `bio-fifo`), and SH1106 `0x3C` `41/41` I²C ACK. Physical re-flash & 1-epoch live silicon verification of the unified `ChaCha20`-wrap + `ordererd` BIO + `58×58` OLED QR + `TYPE_LIVE_TRAP` bundle awaits hardware plug-in.
+- **Previously verified on physical Dabao silicon (`GH52HY`):** TRNG provisioning, RRAM persistence & `5×` USB power-cut recovery (`OWC 128`), `PID 9 → PID 8` `Sv32 LoadPageFault` & Keystore/I²C/IOX/BIO ACL denials, `smoke-runner` BIO ladder (`witness-bench`, `bio-panel`, `bio-fifo`), and SH1106 `0x3C` `41/41` I²C ACK. Re-flashed and re-verified on physical silicon (2026-12-16): boot, USB HID, the read path (`status`/`enroll`/`export`/`diag`), the OLED, and the reply path after a refused write. A 1-epoch live write could not be run because this unit has exhausted its 8 stored epochs (`MAX_STORED_EPOCHS`); see `docs/VERIFICATION-STATUS.md` §6.
 - **Crypto execution:** Ed25519 (`verify_strict`), X25519, (X)ChaCha20(-Poly1305), and SHA-256 run in pure Rust on the RV32IMAC core (`ComboHash`/`PKE` hardware engines are not used).
 - **Explicit non-claims:**
   - Does **not** prove pre-delivery arrival if the host drops a packet before USB HID (`SILENCE`).
@@ -157,7 +157,7 @@ without it, pass paths relative to `../xous-core` or the second app can be dropp
 
 ## Case study: the write-path wedge
 
-**Symptom.** Every write op (open/intent/close/bench) hangs and never replies; afterwards all requests die until replug (`BOARD-TESTED`, prior session). Read-only ops never hang. The flight recorder's last executed breadcrumb is the keystore OWC read inside the op, with nothing after it. In the one observed case, the next boot showed epoch 8 `Closed` - the journal tail was unchanged, so nothing committed and the hang is before `append_record` completes, or in the reply path. The witness sits in that window and its FIFO exchange has no deadline; it is the leading candidate, unconfirmed.
+**Symptom.** Every write op (open/intent/close/bench) hangs and never replies; afterwards all requests die until replug (`BOARD-TESTED`, prior session). Read-only ops never hang. The flight recorder's last executed breadcrumb is the keystore OWC read inside the op, with nothing after it. In the one observed case, the next boot showed epoch 8 `Closed` - the journal tail was unchanged, so nothing committed and the hang is before `append_record` completes, or in the reply path. The witness sat in that window as the leading candidate; it was later ruled out on hardware - the wedge was the reply path's BIO FIFO write (see the finding below).
 
 **Architecture in five bullets.**
 - `ordererd` (PID 8) owns the signing keys, RRAM keystore and one-way counter; it writes journal -> superblock -> sync before releasing any signed reply.
@@ -166,15 +166,15 @@ without it, pass paths relative to `../xous-core` or the second app can be dropp
 - A bulkhead in `hostlink` answers `ping` and `TYPE_DIAG` from its own buffers on a worker thread with a 3 s deadline, so a stuck main loop is still interrogable.
 - The display is fully isolated: a lossy mailbox feeds a thread that alone owns the panel and the I2C bus.
 
-**Instrumentation -> finding -> bounded fix -> evidence.** Through two live hangs the bulkhead kept answering; the ring located the stall at the OWC read with no exit. The fix direction is to bound every external call with a deadline and a typed error, so no single blocking call can wedge the device. This is a bound, not a proven root-cause fix - see `docs/VERIFICATION-STATUS.md`.
+**Instrumentation -> finding -> bounded fix -> evidence.** Through two live hangs the bulkhead kept answering; the ring located the stall at the OWC read with no exit, and bounding every external call with a deadline and a typed error removed that class of wedge. The final root cause was found on hardware (2026-12-16): after `open_epoch` returned, the reply thread pushed a decorative status word into the frontpanel BIO FIFO, and that MMIO write never returns while the frontpanel core is not draining it - so the reply was never sent. The fix removes every BIO register access from the request path (the witness exchange stays queued on its own thread). Board-proven: a refused write now returns a real error, `diag` reports `IDLE`, and `ping` still answers afterwards.
 
 ```mermaid
 graph TD
   HOST[glassctl HID] -->|120 s deadline| HL[hostlink bulkhead]
   HL -->|3 s deadline| ORD[ordererd main loop]
-  ORD -->|deadline TBD| OWC[keystore OWC read]
-  OWC -->|deadline TBD| WIT[witness FIFO on_open]
-  WIT -->|deadline TBD| APP[journal append]
+  ORD -->|broker deadline| OWC[keystore OWC read]
+  OWC -->|off-path thread| WIT[witness FIFO exchange]
+  ORD -->|broker deadline| APP[journal append]
   APP --> SYNC[superblock persist + sync]
   SYNC --> REPLY[reply enqueue]
   REPLY --> HL
@@ -183,7 +183,7 @@ graph TD
   HL -.->|15 s stuck| WDT[CPU reboot request]
 ```
 
-The three `deadline TBD` edges are the finding: those calls are still unbounded.
+Every edge is bounded now: the keystore/OWC and journal calls run through a polling broker with a deadline, the witness exchange runs on its own thread, and nothing on the request path touches BIO registers.
 
 **Fault-injection matrix** (host-side; not yet run - see `docs/VERIFICATION-STATUS.md` for the honest state):
 
