@@ -1556,11 +1556,12 @@ fn main() -> ! {
                             last_root = [0; 4];
                             last_counter = open.body.opening_counter_value;
                             last_open = true;
-                            if page_mgr
+                            crate::crumb(diag::Tag::Display, 0x0010);
+                            let show = page_mgr
                                 .force(PageRequest::new(PageKind::EpochOpen, 0), now)
-                                .is_some()
-                            {
-                                log::info!("OLED_PAGE=EpochOpen epoch={}", last_epoch);
+                                .is_some();
+                            crate::crumb(diag::Tag::Display, 0x0011);
+                            if show {
                                 post_page(render_page(ScreenPage::Book {
                                     epoch: last_epoch,
                                     notes: 0,
@@ -1569,6 +1570,7 @@ fn main() -> ! {
                                     counter: last_counter,
                                 }));
                             }
+                            crate::crumb(diag::Tag::Display, 0x8010);
                         }
                         OrdererResponse::OkReceipt { receipt } => {
                             last_epoch = receipt.body.epoch;
@@ -1671,15 +1673,17 @@ fn main() -> ! {
                             }
                         }
                         OrdererResponse::Err { message, .. } => {
-                            if page_mgr
+                            crate::crumb(diag::Tag::Display, 0x0020);
+                            let show = page_mgr
                                 .request(bio_frontpanel::display::refused_request(), now)
-                                .is_some()
-                            {
-                                log::info!("OLED_PAGE=Refused {}", message);
+                                .is_some();
+                            crate::crumb(diag::Tag::Display, 0x0021);
+                            if show {
                                 post_page(render_page(ScreenPage::Refused {
                                     reason: message,
                                 }));
                             }
+                            crate::crumb(diag::Tag::Display, 0x8020);
                         }
                         _ => {}
                     }
