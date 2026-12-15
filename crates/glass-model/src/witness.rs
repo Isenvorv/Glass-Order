@@ -41,6 +41,25 @@ pub fn crc32_ieee(init: u32, data: &[u8]) -> u32 {
     !crc
 }
 
+/// Encodes a reply of the witness BIO core: `(tx_word XOR cycle_stamp) + 1`.
+///
+/// `firmware/ordererd`'s `bio_witness_code` mixes the BIO cycle counter (`x31`)
+/// into the incoming FIFO word and adds one, so a stale or replayed word can
+/// never look like a fresh reply. Both directions live here, next to the
+/// `WITNESS-TALLY` oracle, so the host-side decode cannot drift from the
+/// device program.
+pub const fn encode_witness_reply(tx_word: u32, cycle_stamp: u32) -> u32 {
+    (tx_word ^ cycle_stamp).wrapping_add(1)
+}
+
+/// Inverse of [`encode_witness_reply`]: recovers the BIO `x31` cycle stamp.
+///
+/// The stamp stays exactly as wide as the frozen FIFO protocol, so device-side
+/// transaction latency can be reported without any wire-format change.
+pub const fn recover_cycle_stamp(reply: u32, tx_word: u32) -> u32 {
+    reply.wrapping_sub(1) ^ tx_word
+}
+
 /// Pure-Rust reference oracle for `WITNESS-TALLY` (`docs/BIO_WITNESS.md`).
 #[derive(Debug, Clone, Default)]
 pub struct WitnessTallyRef {
@@ -356,5 +375,26 @@ mod tests {
                 assert_eq!((sim_count, sim_crc), ref_oracle.tally());
             }
         }
+    }
+
+    #[test]
+    fn witness_reply_cycle_stamp_round_trips() {
+        // Mirrors `bio_witness_code` in firmware/ordererd: `mv x10,x17; mv x11,x31;
+        // xor x10,x10,x11; addi x10,x10,1; mv x18,x10`.
+        for tx in [0u32, 1, 0x0000_00FF, 0x8000_0000, 0x8C10_A7D8, 0xFFFF_FFFF] {
+            for cycles in [0u32, 1, 0x0000_FFFF, 0x7FFF_FFFF, 0xFFFF_FFFF] {
+                assert_eq!(
+                    recover_cycle_stamp(encode_witness_reply(tx, cycles), tx),
+                    cycles,
+                    "tx={tx:#010x} cycles={cycles:#010x}"
+                );
+            }
+        }
+        // A reply that does not correspond to the expected word must not decode to
+        // a "plausible" stamp by accident: the recovery is exact, not approximate.
+        assert_ne!(
+            recover_cycle_stamp(encode_witness_reply(0x1122_3344, 0x5566_7788), 0x1122_3345),
+            0x5566_7788
+        );
     }
 }

@@ -51,8 +51,23 @@ fn run_transport(ordererd_conn: xous::CID, ipc_buf: &mut PageAlignedBuf) -> ! {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let addr =
-        std::env::var("GLASS_ORDER_EMU_ADDR").unwrap_or_else(|_| "127.0.0.1:7600".to_string());
+    // Address the emulated device listens on. `GLASS_ORDER_EMU_ADDR` is canonical;
+    // `GLASS_ORDER_HOSTLINK_LISTEN` is accepted as an alias for older launchers so
+    // that overriding the port cannot silently fall back to the default.
+    let addr = match (
+        std::env::var("GLASS_ORDER_EMU_ADDR"),
+        std::env::var("GLASS_ORDER_HOSTLINK_LISTEN"),
+    ) {
+        (Ok(a), Ok(b)) => {
+            if a != b {
+                log::warn!("GLASS_ORDER_EMU_ADDR={a} and GLASS_ORDER_HOSTLINK_LISTEN={b} differ; using GLASS_ORDER_EMU_ADDR");
+            }
+            a
+        }
+        (Ok(a), Err(_)) => a,
+        (Err(_), Ok(b)) => b,
+        (Err(_), Err(_)) => "127.0.0.1:7600".to_string(),
+    };
     let listener = TcpListener::bind(&addr).expect("bind emulator TCP listener");
     log::info!("hostlink listening on {addr}");
 

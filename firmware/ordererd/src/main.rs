@@ -1187,13 +1187,26 @@ fn main() -> ! {
                 OrdererResponse::OkReceipt { receipt } => {
                     let w_in =
                         u32::from_be_bytes(receipt.body.tx_id[0..4].try_into().unwrap_or([0; 4]));
-                    if let Some(tag) = bio_engine.witness_tx(w_in) {
-                        log::info!(
-                            "BIO_WITNESS epoch={} seq={} tag=0x{:08x}",
+                    match bio_engine.witness_tx(w_in) {
+                        Some(tag) => {
+                            // The witness core replies `(tx_word XOR x31) + 1`, where x31 is the
+                            // BIO cycle counter at the moment the core latched the word, so the
+                            // stamp is exactly recoverable without widening the FIFO protocol.
+                            // See glass_model::witness::{encode,recover}_witness_reply.
+                            let cycles = glass_model::witness::recover_cycle_stamp(tag, w_in);
+                            log::info!(
+                                "BIO_WITNESS epoch={} seq={} tag=0x{:08x} cycles=0x{:08x}",
+                                receipt.body.epoch,
+                                receipt.body.sequence,
+                                tag,
+                                cycles
+                            );
+                        }
+                        None => log::warn!(
+                            "BIO_WITNESS_TIMEOUT epoch={} seq={} (witness FIFO did not answer)",
                             receipt.body.epoch,
-                            receipt.body.sequence,
-                            tag
-                        );
+                            receipt.body.sequence
+                        ),
                     }
                     bio_engine.push_frontpanel(
                         (2u32 << 24) | ((receipt.body.accepted_count as u32) & 0xFF),
