@@ -11,6 +11,7 @@
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+pub mod display;
 pub mod oled_sh1106;
 pub mod qr_v3;
 

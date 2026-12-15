@@ -55,10 +55,14 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 trap 'rm -rf "$TMP"' EXIT
 
-echo "=== 1. Check captured boot1 audit record (DEVELOPER MODE disclosure) ==="
-grep -E "DEVELOPER|GH52HY|boot1" docs/my-board-audit.txt || true
+echo "=== 1. Optional: show a saved boot1 audit record (DEVELOPER MODE disclosure) ==="
+if [[ -n "${GLASS_BOARD_AUDIT:-}" && -f "${GLASS_BOARD_AUDIT}" ]]; then
+  grep -E "DEVELOPER|GH52HY|boot1" "$GLASS_BOARD_AUDIT" || true
+else
+  echo "   (set GLASS_BOARD_AUDIT=<file with saved glassctl --hid audit output> to print it here)"
+fi
 
-echo "=== 2. USB HID ping & baseline status (comparing against docs/board-ledger.md) ==="
+echo "=== 2. USB HID ping & baseline status (read-only; nothing is written) ==="
 "$CLI" --hid --state-dir "$TMP/cli" ping
 "$CLI" --hid --state-dir "$TMP/cli" enroll >/dev/null
 STATUS_BEFORE="$("$CLI" --hid --state-dir "$TMP/cli" status)"
@@ -104,4 +108,4 @@ if [[ "$STATUS_BEFORE" != "$STATUS_AFTER" ]]; then
   echo "FAIL: status changed during read-only regression!" >&2
   exit 1
 fi
-echo "[PASS] Read-only board regression complete (0 counter burn, 0 journal growth). Remember to update docs/board-ledger.md."
+echo "[PASS] Read-only board regression complete (0 counter burn, 0 journal growth). Record the result in docs/VERIFICATION-STATUS.md."

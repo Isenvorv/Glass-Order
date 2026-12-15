@@ -31,6 +31,8 @@ const DABAO_PID: u16 = 0x6197;
 const TYPE_CUSTOM: u8 = 0x02;
 const TYPE_PROBE: u8 = 0x03;
 pub(crate) const TYPE_LIVE_TRAP: u8 = 0x04;
+/// Answered by `hostlink` itself (bulkhead state + flight recorder). HID only.
+const TYPE_DIAG: u8 = 0x05;
 
 const TOPIC_DEVICE_ENROLLED: &str =
     "0xd198710b3879559f028d62e6119bd2758ebd0de4c6591d90ba504c62a8af36c0";
@@ -131,6 +133,8 @@ enum Cmd {
     Probe,
     /// Trigger live mid-epoch Sv32 MMU child-process fault + Keystore/I2C denial & OLED alert (`TYPE_LIVE_TRAP`)
     ProbeIsolation,
+    /// Print the flight recorder and bulkhead state from `hostlink` (HID only, never blocks on ordererd)
+    Diag,
     /// Run pure-Rust crypto timing benchmark and optional end-to-end submit_cell p50/p95 latency (Flaw #11)
     Bench {
         #[arg(long, default_value_t = 1000)]
@@ -339,10 +343,25 @@ enum OrdererResponse {
 }
 
 fn call_raw_payload(cli: &Cli, payload: &[u8]) -> Result<Vec<u8>, String> {
+    call_raw_typed(cli, TYPE_CUSTOM, payload)
+}
+
+/// One process-wide device lock. The transport carries a single request at a
+/// time and has no way to demultiplex replies, so two concurrent callers (for
+/// example the web UI's status poll and a button action served by the bridge)
+/// would each read the other's reply; the sequence-tagged bulkhead drops the
+/// mismatch and the loser waits until its timeout. Serializing here keeps the
+/// wire one-in-one-out without changing any protocol behavior.
+static DEVICE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Send one frame with an explicit type byte and return the reply payload
+/// (the type byte is stripped). `TYPE_DIAG` is answered by `hostlink` itself.
+fn call_raw_typed(cli: &Cli, frame_type: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let _device = DEVICE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let frame_len = (1 + payload.len()) as u32;
     let mut frame = Vec::with_capacity(4 + 1 + payload.len());
     frame.extend_from_slice(&frame_len.to_be_bytes());
-    frame.push(TYPE_CUSTOM);
+    frame.push(frame_type);
     frame.extend_from_slice(payload);
 
     let resp_payload = if cli.hid {
@@ -355,13 +374,34 @@ fn call_raw_payload(cli: &Cli, payload: &[u8]) -> Result<Vec<u8>, String> {
             pkt[1..1 + chunk.len()].copy_from_slice(chunk);
             dev.write(&pkt).map_err(|e| format!("hid write: {e}"))?;
         }
+        // Opt-in wire trace (`GLASSCTL_HID_TRACE=1`): timestamp every report so a
+        // wedge can be attributed to device-silence vs client parsing.
+        let trace = std::env::var_os("GLASSCTL_HID_TRACE").is_some();
+        let t00 = std::time::Instant::now();
+        if trace {
+            eprintln!(
+                "[hid-trace] wrote frame type=0x{frame_type:02x} len={}",
+                frame.len()
+            );
+        }
         let mut rx = Vec::new();
         let mut expected_len: Option<usize> = None;
         loop {
             let mut buf = [0u8; 64];
             let n = dev
-                .read_timeout(&mut buf, 5000)
+                // Mutating ops (journal sync + signing) can take seconds on
+                // RV32/RRAM; abandoning one mid-flight wedges the device's reply
+                // path. Wait generously for the first chunk.
+                .read_timeout(&mut buf, 120_000)
                 .map_err(|e| format!("hid read: {e}"))?;
+            if trace {
+                eprintln!(
+                    "[hid-trace] +{}ms read n={} head={:02x?}",
+                    t00.elapsed().as_millis(),
+                    n,
+                    &buf[..n.min(10)]
+                );
+            }
             if n == 0 {
                 return Err("hid read timeout".into());
             }
@@ -375,7 +415,7 @@ fn call_raw_payload(cli: &Cli, payload: &[u8]) -> Result<Vec<u8>, String> {
             }
             if let Some(flen) = expected_len {
                 if rx.len() >= 4 + flen {
-                    if rx[4] != TYPE_CUSTOM {
+                    if rx[4] != frame_type {
                         return Err(format!("unexpected frame type 0x{:02x}", rx[4]));
                     }
                     break rx[5..4 + flen].to_vec();
@@ -391,7 +431,7 @@ fn call_raw_payload(cli: &Cli, payload: &[u8]) -> Result<Vec<u8>, String> {
         let flen = u32::from_be_bytes(hdr) as usize;
         let mut buf = vec![0u8; flen];
         stream.read_exact(&mut buf).map_err(|e| e.to_string())?;
-        if buf[0] != TYPE_CUSTOM {
+        if buf[0] != frame_type {
             return Err(format!("unexpected frame type 0x{:02x}", buf[0]));
         }
         buf[1..].to_vec()
@@ -2469,6 +2509,12 @@ fn main() -> Result<(), String> {
             let txt = call_hostlink_frame(&cli, TYPE_LIVE_TRAP)?;
             println!("{txt}");
         }
+        Cmd::Diag => {
+            // Answered by hostlink itself: bulkhead state + breadcrumbs that
+            // ordererd already forwarded. Never waits on ordererd.
+            let txt = call_hostlink_frame(&cli, TYPE_DIAG)?;
+            print!("{txt}");
+        }
         Cmd::Bench { hashes, signs, e2e } => {
             let env_tag = if cli.hid { "BOARD" } else { "HOST" };
             let OrdererResponse::OkBench {
@@ -2973,6 +3019,52 @@ mod cli_tests {
         assert!(bad.is_err());
     }
 
+    /// `hostlink`'s bulkhead answers with a hand-encoded CBOR error when
+    /// ordererd does not reply in time. It must decode as OrdererResponse.
+    #[test]
+    fn bulkhead_error_frame_decodes() {
+        fn uint(v: &mut Vec<u8>, n: u64) {
+            if n < 24 {
+                v.push(n as u8)
+            } else if n < 256 {
+                v.push(0x18);
+                v.push(n as u8)
+            } else {
+                v.push(0x19);
+                v.extend_from_slice(&(n as u16).to_be_bytes())
+            }
+        }
+        fn text(v: &mut Vec<u8>, s: &str) {
+            let n = s.len();
+            if n < 24 {
+                v.push(0x60 | n as u8)
+            } else if n < 256 {
+                v.push(0x78);
+                v.push(n as u8)
+            } else {
+                v.push(0x79);
+                v.extend_from_slice(&(n as u16).to_be_bytes())
+            }
+            v.extend_from_slice(s.as_bytes());
+        }
+        let mut v = vec![0xA3];
+        text(&mut v, "kind");
+        text(&mut v, "Err");
+        text(&mut v, "code");
+        uint(&mut v, 99);
+        text(&mut v, "message");
+        text(&mut v, "ordererd busy; check diag");
+        let got: OrdererResponse =
+            ciborium::from_reader(v.as_slice()).expect("bulkhead error frame must decode");
+        match got {
+            OrdererResponse::Err { code, message } => {
+                assert_eq!(code, 99);
+                assert!(message.contains("busy"));
+            }
+            other => panic!("expected Err, got {other:?}"),
+        }
+    }
+
     #[test]
     fn glassctl_enroll_expect_words_matches_and_refuses_evil_emulator() {
         let good_words = format_fingerprint(&[0x11; 32]);
@@ -3029,7 +3121,10 @@ pub(crate) fn call_hostlink_frame(cli: &Cli, frame_type: u8) -> Result<String, S
         loop {
             let mut buf = [0u8; 64];
             let n = dev
-                .read_timeout(&mut buf, 5000)
+                // Mutating ops (journal sync + signing) can take seconds on
+                // RV32/RRAM; abandoning one mid-flight wedges the device's reply
+                // path. Wait generously for the first chunk.
+                .read_timeout(&mut buf, 120_000)
                 .map_err(|e| format!("hid read: {e}"))?;
             if n == 0 {
                 return Err("hid probe read timeout".into());

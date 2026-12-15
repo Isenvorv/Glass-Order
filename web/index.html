@@ -4,273 +4,745 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'" />
-  <title>Glass Order — The Honesty Machine</title>
+  <meta name="referrer" content="no-referrer" />
+  <title>Glass Order — Operator Console</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div>
-        <h1>Glass Order <span style="font-weight:400;color:var(--muted)">— The Honesty Machine</span></h1>
-        <div class="sub">A shared notebook where skipping, reordering, or rewinding notes leaves a ticket anyone can check.</div>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
+
+  <header class="app-header">
+    <div class="header-main">
+      <div class="brand-block">
+        <span class="brand-title">Glass Order</span>
+        <span class="brand-tagline">Local hardware notary operator console</span>
+      </div>
+
+      <span id="mode-badge" class="mode-badge is-off" title="REAL BOARD requires a successful HID descriptor and signed status handshake">DISCONNECTED</span>
+      <span id="readonly-badge" class="readonly-badge hidden">READ-ONLY</span>
+
+      <div class="header-actions">
+        <button id="btn-export-header" class="btn btn-secondary" type="button">Export</button>
+        <button id="btn-help" class="btn btn-secondary" type="button" aria-haspopup="dialog">Help</button>
       </div>
     </div>
-    <div class="badges">
-      <span id="mode-badge" class="mode-badge mode-SIMULATED">SIMULATED</span>
-      <button id="mode-toggle-btn" class="hidden" title="Switch between the Live Dabao Board and the playable browser simulation">Try Playable Toy</button>
-      <span class="pill">Device <strong id="fp-pill">loading...</strong></span>
-      <span class="pill">Budget <strong id="cap-pill">-- / 82</strong></span>
-      <span class="pill shame">Attacks caught <strong id="shame-pill">0</strong></span>
-      <button id="sound-toggle" title="Wax-seal sound effect (off by default)">Sound: OFF</button>
-      <button id="motion-toggle" title="Toggle reduced motion">Motion: AUTO</button>
+
+    <div class="header-grid" aria-label="Device status summary">
+      <div class="header-cell">
+        <span class="label">Device</span>
+        <span id="fp-short" class="value">—</span>
+        <span id="fp-pin-state" class="value tone-muted">UNPINNED</span>
+      </div>
+      <div class="header-cell">
+        <span class="label">Link</span>
+        <span id="link-state" class="value tone-muted">DISCONNECTED</span>
+        <span id="last-seen" class="value tone-muted">last seen —</span>
+      </div>
+      <div class="header-cell">
+        <span class="label">Firmware build</span>
+        <span id="build-id" class="value">—</span>
+        <span class="value tone-muted qualifier">SELF-REPORTED</span>
+      </div>
+      <div class="header-cell">
+        <span class="label">Epoch / state</span>
+        <span id="hd-epoch" class="value">—</span>
+        <span id="hd-state" class="value tone-muted">—</span>
+      </div>
+      <div class="header-cell">
+        <span class="label">RRAM capacity</span>
+        <span id="hd-rram-remaining" class="value">—</span>
+        <span id="hd-rram-reserved" class="value tone-muted">reserved close slots —</span>
+      </div>
+      <div class="header-cell">
+        <span class="label">OWC</span>
+        <span id="hd-owc" class="value">—</span>
+      </div>
+      <div class="header-cell">
+        <span class="label">OLED</span>
+        <span id="hd-oled" class="value tone-muted">NO TELEMETRY</span>
+      </div>
+      <div class="header-cell">
+        <span class="label">BIO</span>
+        <span id="hd-bio" class="value tone-muted">NO TELEMETRY</span>
+      </div>
     </div>
   </header>
 
-  <main class="container">
-    <div id="judge-banner" class="judge-banner hidden">
-      <div>
-        <strong>Judge Walkthrough Mode (?judge=1)</strong>
-        <div id="judge-caption" style="font-size:0.86rem;color:var(--muted)">Starting 3-minute guided tour...</div>
+  <div class="app-shell">
+    <nav class="sidenav" aria-label="Operator screens">
+      <div class="sidenav-tabs" role="tablist" aria-orientation="vertical">
+        <button class="navtab" role="tab" id="tab-overview" data-screen="overview" aria-controls="panel-overview" aria-selected="true" tabindex="0"><span class="nav-num">01</span>Overview</button>
+        <button class="navtab" role="tab" id="tab-epoch" data-screen="epoch" aria-controls="panel-epoch" aria-selected="false" tabindex="-1"><span class="nav-num">02</span>Epoch</button>
+        <button class="navtab" role="tab" id="tab-submit" data-screen="submit" aria-controls="panel-submit" aria-selected="false" tabindex="-1"><span class="nav-num">03</span>Submit Intent</button>
+        <button class="navtab" role="tab" id="tab-receipts" data-screen="receipts" aria-controls="panel-receipts" aria-selected="false" tabindex="-1"><span class="nav-num">04</span>Receipts</button>
+        <button class="navtab" role="tab" id="tab-verify" data-screen="verify" aria-controls="panel-verify" aria-selected="false" tabindex="-1"><span class="nav-num">05</span>Verify Evidence</button>
+        <button class="navtab" role="tab" id="tab-diagnostics" data-screen="diagnostics" aria-controls="panel-diagnostics" aria-selected="false" tabindex="-1"><span class="nav-num">06</span>Diagnostics</button>
+        <button class="navtab" role="tab" id="tab-demo" data-screen="demo" aria-controls="panel-demo" aria-selected="false" tabindex="-1"><span class="nav-num">07</span>Demo Lab</button>
+        <button class="navtab" role="tab" id="tab-settings" data-screen="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1"><span class="nav-num">08</span>Settings</button>
       </div>
-      <button id="judge-stop">Exit Tour</button>
-    </div>
-
-    <nav class="tabs" role="tablist">
-      <button class="tab-btn active" data-screen="tour">1. 90-Second Tour</button>
-      <button class="tab-btn" data-screen="playground">2. Playground</button>
-      <button class="tab-btn" data-screen="verify">3. Prove It Yourself</button>
-      <button class="tab-btn" data-screen="chip">4. Under the Hood</button>
-      <button class="tab-btn" data-screen="problems">5. Problems (The Edge)</button>
-      <button class="tab-btn" data-screen="guided">6. Guided Run (Ledger)</button>
     </nav>
 
-    <!-- Screen 1: Skippable 90-second tour -->
-    <section id="screen-tour" class="screen active">
-      <div class="card box-glass">
-        <h2>The glass vending machine for sealed notes</h2>
-        <p>
-          Imagine a notebook shop where <strong>Mallory</strong> runs the counter. Alice, Bob, and Carol drop sealed envelopes into a clear glass slot.
-          Mallory cannot read them yet — the transparent ordering box checks that each note is signed, stamps a numbered <strong>ticket</strong> (<abbr title="A signed cryptographic promise proving your exact encrypted note entered this epoch at a numbered spot.">receipt</abbr>),
-          and locks in a secret coin flip (<abbr title="A random 32-byte number committed by hash when the round opens and revealed only when the round closes.">beacon</abbr>) before closing time.
-        </p>
-        <p>
-          When the round (<abbr title="One numbered batch of notes with an Opening statement, numbered receipts, and a final Closing statement.">epoch</abbr>) closes, the box spills the sealed dice, shuffles everyone fairly, and prints the official order.
-          Mallory still has to copy that order into the final book — so if she skips Bob, swaps Alice backward, or sneaks in her own friend, her story stops matching the tickets.
-        </p>
-        <div class="btn-row">
-          <button id="tour-start-btn" class="primary">Open Playground (Run Live Demo)</button>
-          <button id="tour-autoplay-btn">Play Guided Attack Tour</button>
-          <a href="../docs/START-HERE.md" style="color:var(--accent);align-self:center;margin-left:8px;font-size:0.88rem">Read Beginner Guide</a>
-        </div>
-        <div class="limit-box" style="margin-top:12px">
-          <h4>Honest 1-line boundary before you click anything</h4>
-          <p style="margin:0;color:var(--muted)">
-            This machine turns censorship after acceptance into public evidence — it does <strong>not</strong> stop Mallory from throwing envelopes in the trash before they reach the slot, or pulling the power plug forever.
-          </p>
-        </div>
-      </div>
-    </section>
+    <main id="workspace" class="workspace" tabindex="-1">
 
-    <!-- Screen 2: Playground -->
-    <section id="screen-playground" class="screen">
-      <div id="live-hw-strip" class="card hw-strip">
-        <div class="hw-strip-text">
-          <strong id="hw-strip-title">Playable Toy Mode (Browser Simulation)</strong>
-          <div id="hw-strip-detail" class="hw-strip-detail">
-            Running locally in your browser. To drive the live Dabao silicon board, open the tokenized URL printed by <code>glassctl --hid --state-dir ... serve</code>.
-          </div>
-        </div>
-        <div class="btn-row hw-strip-actions">
-          <button id="btn-ping-board" class="hidden" title="Send ChallengeStatus to the live board (also refreshes the OLED)">Ping Live Board &amp; OLED</button>
-          <button id="btn-live-trap" class="hidden danger" title="Spawn a sacrificial PID 10+ probe inside Dabao to test Sv32 LoadPageFault + Keystore/I2C denial mid-epoch">Live Sv32 MMU Trap</button>
-          <button id="btn-export-latest" class="hidden" title="Fetch the latest closed epoch and its signed GO1 receipts from the board">Load Latest Board Epoch</button>
-        </div>
-      </div>
-      <div class="grid-2">
-        <div class="card box-glass">
-          <h2>The Clear Box (Order &amp; Receipt Engine)</h2>
-          <div style="font-size:0.85rem;color:var(--muted);margin-bottom:8px">
-            State: <strong id="box-state" style="color:var(--text)">Idle</strong> |
-            Epoch: <strong id="box-epoch" style="color:var(--text)">0</strong> |
-            Tickets: <strong id="box-count" style="color:var(--text)">0</strong>
-          </div>
-          <div id="dice-box" class="dice-box">Dice commitment: awaiting EpochOpen...</div>
-          <div class="btn-row">
-            <button id="btn-open" class="primary">Open Round</button>
-            <button id="btn-fill-sample">Drop Alice, Bob, Carol Notes</button>
-            <button id="btn-close" class="good" disabled>Close &amp; Roll Dice</button>
-          </div>
-          <div style="display:flex;gap:8px;margin-top:8px">
-            <select id="note-user" style="width:120px">
-              <option value="alice">Alice</option>
-              <option value="bob">Bob</option>
-              <option value="carol">Carol</option>
-              <option value="dave">Dave</option>
-            </select>
-            <input id="note-msg" placeholder="Short note (max 64 bytes)" value="coffee for bob" />
-            <button id="btn-send" disabled>Send</button>
-          </div>
-          <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:0.8rem;color:var(--muted);cursor:pointer">
-            <input id="chk-blackhole-usb" type="checkbox" style="width:auto" />
-            Blackhole USB Receipt (simulate evil host dropping receipt; recover via OLED GO1C QR)
-          </label>
-          <div id="ticket-queue" class="queue-list"></div>
+      <!-- ============ 01 Overview ============ -->
+      <section id="panel-overview" class="screen" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+        <div class="screen-head">
+          <h2>Overview</h2>
+          <span class="screen-sub">What the device is doing right now. Every value below comes from a signed status response or is labelled as unknown.</span>
         </div>
 
-        <div class="card mallory-panel">
-          <h2>Mallory's Counter — "Be Naughty"</h2>
-          <p style="font-size:0.85rem;color:var(--muted);margin-top:0">
-            After the round closes, pick how Mallory copies the official order into the final ledger.
-            Then our <strong>single shared verifier</strong> (<code style="font-size:0.8em">glass_verify.mjs</code>) checks the book against your tickets!
-          </p>
-          <div class="btn-row">
-            <button id="atk-honest" class="good" disabled>Be Honest (Exact Copy)</button>
-            <button id="atk-omit" class="danger" disabled>Skip Bob's Note</button>
-            <button id="atk-inject" class="danger" disabled>Sneak Mallory In</button>
-            <button id="atk-reorder" class="danger" disabled>Swap Order #1 &harr; #2</button>
-            <button id="atk-rewind" class="danger">Rewind Time (Rollback)</button>
-          </div>
-          <div id="evil-secret-panel" class="btn-row hidden" style="border-top:1px dashed rgba(239,68,68,0.45);padding-top:8px">
-            <span style="font-size:0.78rem;color:#fca5a5;width:100%">Evil mode unlocked ("mallory"):</span>
-            <button id="atk-withhold" class="danger">Hide Close N &rarr; Open N+1</button>
-            <button id="atk-wrong-device" class="danger">Swap Impostor Keypair</button>
-          </div>
-          <div class="btn-row" style="margin-top:10px">
-            <button id="btn-download-bundle" disabled>Download Signed Evidence (.json)</button>
-            <a id="latest-ticket-link" class="pill hidden" target="_blank" style="color:var(--accent);text-decoration:none">Open GO1 Ticket Card &rarr;</a>
-          </div>
-          <div id="qr-card" class="qr-card hidden">
-            <canvas id="receipt-qr-canvas" class="qr-canvas" width="180" height="180"></canvas>
-            <div class="qr-meta">
-              <div class="qr-title">Scannable GO1 Receipt QR</div>
-              <div id="qr-caption" class="qr-caption">
-                Scan with your phone or open <code>receipt.html</code> to verify Ed25519 + pinned device_id offline.
-              </div>
-              <button id="btn-copy-token" type="button">Copy GO1 Token</button>
+        <div id="ov-setup" class="panel panel-flat hidden">
+          <div class="panel-head"><h3>First run — device not enrolled</h3></div>
+          <p class="screen-sub">Follow the setup checklist on <a href="#panel-settings" data-goto="settings">Settings</a>. Real board operation requires a USB HID connection and manual out-of-band fingerprint pinning.</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Device status</h3><span id="ov-stale-note" class="badge muted">not polled</span></div>
+          <div class="status-strip">
+            <div class="status-item">
+              <div class="status-label">Device</div>
+              <div id="ov-device" class="status-value">DISCONNECTED</div>
+            </div>
+            <div class="status-item">
+              <div class="status-label">Mode</div>
+              <div id="ov-mode" class="status-value">DISCONNECTED</div>
+            </div>
+            <div class="status-item">
+              <div class="status-label">Orderer</div>
+              <div id="ov-orderer" class="status-value">UNKNOWN</div>
+            </div>
+            <div class="status-item">
+              <div class="status-label">Epoch</div>
+              <div id="ov-epoch" class="status-value">—</div>
+            </div>
+            <div class="status-item">
+              <div class="status-label">Last event</div>
+              <div id="ov-last-event" class="status-value">—</div>
             </div>
           </div>
-        </div>
-      </div>
 
-      <!-- Gotcha Card -->
-      <div id="gotcha-card" class="gotcha hidden">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <div>
-            <span id="gotcha-code" class="pill">--</span>
-            <h3 id="gotcha-title" style="margin:6px 0 2px">--</h3>
-            <div id="gotcha-headline" style="color:var(--muted);font-size:0.9rem">--</div>
+          <div class="metric-grid">
+            <div class="metric live-tone">
+              <div class="metric-label">Accepted intents</div>
+              <div id="ov-accepted" class="metric-value">—</div>
+              <div id="ov-accepted-cap" class="metric-note">of — capacity</div>
+            </div>
+            <div class="metric primary-tone">
+              <div class="metric-label">Remaining intent capacity</div>
+              <div id="ov-rram-remaining" class="metric-value">—</div>
+              <div class="metric-note">exact intents reported by the device</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">Reserved close slots</div>
+              <div id="ov-rram-reserved" class="metric-value">—</div>
+              <div class="metric-note">RRAM slots held back for seal + close</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">OWC mode / value</div>
+              <div id="ov-owc" class="metric-value">—</div>
+              <div class="metric-note">one-way counter</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">Last receipt sequence</div>
+              <div id="ov-last-seq" class="metric-value">—</div>
+              <div class="metric-note">next accepted sequence</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">Transcript root</div>
+              <div id="ov-root" class="metric-value">—</div>
+              <div class="metric-note">prefix</div>
+            </div>
           </div>
-        </div>
-        <p id="gotcha-plain" style="margin:10px 0 0;font-size:0.92rem"></p>
-        <div class="gotcha-split">
-          <div class="limit-box">
-            <h4>What this check actually proves</h4>
-            <ul id="gotcha-proves"></ul>
-          </div>
-          <div class="limit-box">
-            <h4>What this does NOT prove</h4>
-            <ul id="gotcha-limits"></ul>
-          </div>
-        </div>
-        <pre id="gotcha-raw" class="raw-log"></pre>
-      </div>
-    </section>
 
-    <!-- Screen 3: Prove It Yourself -->
-    <section id="screen-verify" class="screen">
-      <div class="card">
-        <h2>Prove It Yourself (Independent JS Verifier)</h2>
-        <p style="font-size:0.88rem;color:var(--muted)">
-          Paste a <code>GO1.&hellip;</code> receipt token (387 bytes) or drop an exported bundle JSON (e.g. from <code>evidence/valid</code> or <code>evidence/omission</code>). Runs completely inside your browser via <code>verifier/js/glass_verify.mjs</code>.
-        </p>
-        <div style="display:grid;gap:10px">
-          <textarea id="piy-token" class="mono" rows="3" placeholder="Paste GO1.... token here"></textarea>
+          <p id="ov-warning" class="callout danger hidden"></p>
+
           <div class="btn-row">
-            <button id="piy-verify-token" class="primary">Verify Ticket</button>
-            <button id="piy-pin-fp">Pin Latest Fingerprint in Browser</button>
-            <button id="piy-load-valid">Load Valid Fixture</button>
-            <button id="piy-load-omission">Load Omission Fixture</button>
-            <button id="piy-load-withheld">Load Prev-Close-Missing Fixture</button>
-          </div>
-          <div>
-            <label style="font-size:0.84rem;color:var(--muted)">Or drop multiple bundle files (<code>device_public_key.json</code>, <code>epoch_open.json</code>, <code>accepted.json</code>, <code>close.json</code>, <code>executed_block.json</code>):</label>
-            <input id="piy-files" type="file" multiple />
+            <button id="ov-primary" class="btn btn-primary" type="button" disabled>Refresh Status</button>
+            <span id="ov-primary-hint" class="field-hint">Connect a board or open Settings to begin.</span>
           </div>
         </div>
-        <pre id="piy-output" class="raw-log" style="margin-top:12px">Awaiting ticket or fixture...</pre>
-      </div>
-    </section>
 
-    <!-- Screen 4: Under the Hood -->
-    <section id="screen-chip" class="screen">
-      <div class="card">
-        <h2>Under the Hood — Silicon Capabilities &amp; Honest Status</h2>
-        <p style="font-size:0.88rem;color:var(--muted)">
-          Every claim on this screen carries its real verification status today. Simulated runs NEVER claim hardware proof until executed on the Dabao Baochip-1x board.
-        </p>
-        <div class="chip-grid" id="chip-grid"></div>
-      </div>
-    </section>
+        <div class="grid">
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Live activity</h3>
+              <button id="btn-clear-events" class="btn btn-quiet" type="button">Clear</button>
+            </div>
+            <p id="ov-activity-empty" class="state-line" data-state="empty">No events recorded in this session yet.</p>
+            <ul id="ov-activity" class="event-list" aria-live="polite" aria-label="Event activity"></ul>
+          </div>
 
-    <!-- Screen 5: Problems (Where the Box Ends) -->
-    <section id="screen-problems" class="screen">
-      <div class="card">
-        <h2>Six Problems Greater Than the Box</h2>
-        <p style="font-size:0.88rem;color:var(--muted)">
-          We set out to make censorship leave a receipt. Building it uncovered six structural edges where more cryptography inside the box only moves the trust boundary outward by one layer (see <code>PROBLEMS.md</code> and <code>glassctl problem &lt;name&gt;</code>).
-        </p>
-        <div class="chip-grid">
-          <div class="chip-card">
-            <strong>1. Silence</strong>
-            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">When a packet vanishes before USB, missing receipt == dead cable.</div>
-            <button id="prob-silence" class="danger">Simulate Drop Before Device</button>
-          </div>
-          <div class="chip-card">
-            <strong>2. Arrival</strong>
-            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Beacon shuffle equalizes post-arrival order, never host-picked delivery timing or epoch boundaries.</div>
-            <span class="status-chip status-EMULATED">CLI: glassctl demo roulette</span>
-          </div>
-          <div class="chip-card">
-            <strong>3. First Contact (TOFU Failing Case)</strong>
-            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Under TOFU, both real and evil emulators pass every signature check until an OLED breaks the tie.</div>
-            <button id="prob-evil-emu" class="danger">Run Two-Emulator TOFU vs Pin</button>
-          </div>
-          <div class="chip-card">
-            <strong>4. Time</strong>
-            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Superblock accumulated uptime closes the reboot-loop exploit, yet offline power-off gaps remain invisible to the chip.</div>
-            <button id="prob-reboot-time" class="danger">Run Reboot-Loop Max-Window Check</button>
-          </div>
-          <div class="chip-card">
-            <strong>5. Where the Open Ends</strong>
-            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">Developer mode permits USB UF2 reflashes; closed pads &amp; foundry trust stay outside software proofs.</div>
-            <button id="prob-goto-chip">Inspect Silicon Ladder (Tab 4)</button>
-          </div>
-          <div class="chip-card">
-            <strong>6. Self-Report</strong>
-            <div style="font-size:0.84rem;color:var(--muted);margin:6px 0">A device cannot testify to its own build, boot state, or silicon (INFO SELF-REPORTED / UNMEASURED).</div>
-            <button id="prob-self-report" class="danger">Inspect Self-Report Boundary</button>
+          <div class="panel">
+            <div class="panel-head"><h3>Hardware health</h3></div>
+            <dl id="ov-health" class="health-list">
+              <div class="health-row"><dt>Orderer process</dt><dd id="ov-h-orderer">UNKNOWN</dd></div>
+              <div class="health-row"><dt>Hostlink transport</dt><dd id="ov-h-hostlink">UNKNOWN</dd></div>
+              <div class="health-row"><dt>Keystore</dt><dd id="ov-h-keystore">NOT PROBED</dd></div>
+              <div class="health-row"><dt>TRNG</dt><dd id="ov-h-trng">NO TELEMETRY</dd></div>
+              <div class="health-row"><dt>OWC read</dt><dd id="ov-h-owc">NO TELEMETRY</dd></div>
+              <div class="health-row"><dt>RRAM journal</dt><dd id="ov-h-rram">NO TELEMETRY</dd></div>
+              <div class="health-row"><dt>BIO witness</dt><dd id="ov-h-bio">NO TELEMETRY</dd></div>
+              <div class="health-row"><dt>BIO panel</dt><dd id="ov-h-panel">NO TELEMETRY</dd></div>
+              <div class="health-row"><dt>OLED</dt><dd id="ov-h-oled">NO TELEMETRY</dd></div>
+            </dl>
+            <p class="field-hint">A green check is never shown for OLED/BIO unless the device reports it. Run Diagnostics for the isolation probe.</p>
           </div>
         </div>
-        <pre id="prob-output" class="raw-log" style="margin-top:12px">Click any edge harness above to observe why no amount of inner code deletes the outer boundary.</pre>
-      </div>
-    </section>
+      </section>
 
-    <section id="screen-guided" class="screen">
-      <div class="card">
-        <div id="guided-posture-banner" class="banner" style="padding:10px;border:1px solid #d97706;margin-bottom:12px">
-          PLATFORM_POSTURE: Loading posture confession (self-reported; a reflashed device can omit or lie)...
+      <!-- ============ 02 Epoch ============ -->
+      <section id="panel-epoch" class="screen" role="tabpanel" aria-labelledby="tab-epoch" tabindex="0" hidden>
+        <div class="screen-head">
+          <h2>Epoch</h2>
+          <span class="screen-sub">Opening record, transcript chain, and the real close-stage state. Closing is never triggered by a timer.</span>
         </div>
-        <h2>Guided Run — Live Evidence Ledger (L19)</h2>
-        <p class="muted">Every showpiece claim, feature label, chip block, and boundary problem below is rendered directly from <code>evidence/ledger.json</code> via safe DOM text nodes.</p>
-        <h3>Showpiece &amp; Gate Labels</h3>
-        <div id="guided-claims-list"></div>
-        <h3 style="margin-top:16px">Bao1x Chip Map</h3>
-        <div id="guided-chip-map"></div>
-        <h3 style="margin-top:16px">Documented Limits &amp; Problem Cards</h3>
-        <div id="guided-limits-list"></div>
-      </div>
-    </section>
-  </main>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Current epoch</h3><span id="ep-state-badge" class="badge muted">UNKNOWN</span></div>
+          <dl class="key-value">
+            <div class="kv-row"><dt>Epoch number</dt><dd id="ep-epoch">—</dd></div>
+            <div class="kv-row"><dt>Opening record</dt><dd id="ep-open-sig">NOT LOADED</dd></div>
+            <div class="kv-row"><dt>Previous close reference</dt><dd id="ep-prev-close">-</dd></div>
+            <div class="kv-row"><dt>Beacon commitment</dt><dd id="ep-beacon">-</dd></div>
+            <div class="kv-row"><dt>Validity rule hash</dt><dd id="ep-validity">—</dd></div>
+            <div class="kv-row"><dt>Ordering rule hash</dt><dd id="ep-ordering">—</dd></div>
+            <div class="kv-row"><dt>Accepted / capacity</dt><dd id="ep-count">—</dd></div>
+            <div class="kv-row"><dt>Current transcript root</dt><dd id="ep-root">—</dd></div>
+            <div class="kv-row"><dt>Last committed sequence</dt><dd id="ep-last-seq">—</dd></div>
+            <div class="kv-row"><dt>Close stage</dt><dd id="ep-close-stage">IDLE</dd></div>
+          </dl>
+
+          <p id="ep-warning" class="callout warn hidden"></p>
+          <p id="epoch-state-msg" class="state-line" data-state="empty">Status not loaded. Use Refresh Status once a board is connected.</p>
+
+          <div class="btn-row">
+            <button id="btn-open-epoch" class="btn btn-primary" type="button">Open Epoch</button>
+            <button id="btn-close-epoch" class="btn btn-warning" type="button">Close Epoch</button>
+            <button id="btn-refresh-status" class="btn btn-secondary" type="button">Refresh Status</button>
+            <button id="btn-export-epoch" class="btn btn-secondary" type="button">Export Epoch</button>
+          </div>
+          <p class="field-hint">Refresh Status does not change the OLED page. Close requests are sent once and never auto-retried.</p>
+        </div>
+
+        <div id="close-confirm" class="panel panel-flat hidden" role="alertdialog" aria-modal="false" aria-labelledby="close-confirm-title" aria-describedby="close-confirm-text">
+          <div class="panel-head"><h3 id="close-confirm-title">Confirm close epoch</h3></div>
+          <p id="close-confirm-text" class="callout warn">—</p>
+          <div class="btn-row">
+            <button id="btn-close-confirm" class="btn btn-warning" type="button">Confirm Close Epoch</button>
+            <button id="btn-close-cancel" class="btn btn-secondary" type="button">Cancel</button>
+          </div>
+          <p class="field-hint">After the request is sent the stage shows SEALING — WAITING FOR DEVICE until the device answers. There is no animated pre-close.</p>
+        </div>
+      </section>
+
+      <!-- ============ 03 Submit Intent ============ -->
+      <section id="panel-submit" class="screen" role="tabpanel" aria-labelledby="tab-submit" tabindex="0" hidden>
+        <div class="screen-head">
+          <h2>Submit Intent</h2>
+          <span class="screen-sub">Guided form. A receipt is only shown after the device returns a signed acceptance.</span>
+        </div>
+
+        <div class="panel">
+          <div class="field">
+            <label for="si-sender">Sender</label>
+            <select id="si-sender">
+              <option value="alice">alice (local test identity)</option>
+              <option value="bob">bob (local test identity)</option>
+              <option value="carol">carol (local test identity)</option>
+              <option value="dave">dave (local test identity)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="si-message">Message</label>
+            <textarea id="si-message" rows="2" maxlength="64">coffee for bob</textarea>
+            <span id="si-bytes" class="field-hint">12 / 64 bytes</span>
+            <span id="si-bytes-warn" class="field-hint tone-danger hidden">Message exceeds the 64-byte limit.</span>
+          </div>
+
+          <div class="field">
+            <label for="si-target-epoch">Target epoch (read-only)</label>
+            <input id="si-target-epoch" type="text" readonly value="—" />
+            <span class="field-hint">Must match the currently open epoch reported by the device.</span>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-validate-intent" class="btn btn-secondary" type="button">Validate Intent</button>
+            <button id="btn-submit-intent" class="btn btn-primary" type="button">Submit Intent</button>
+          </div>
+
+          <p id="si-stage-error" class="callout danger hidden"></p>
+          <p id="si-outcome-unknown" class="callout warn hidden">OUTCOME UNKNOWN — LOOK UP RECEIPT BEFORE RETRYING. The request may have reached the board; no automatic retry is performed.</p>
+
+          <ol id="si-stages" class="stage-list" aria-label="Submission stages">
+            <li data-stage="READY" class="stage-current">READY</li>
+            <li data-stage="VALIDATING LOCALLY">VALIDATING LOCALLY</li>
+            <li data-stage="ENCRYPTING CELL">ENCRYPTING CELL</li>
+            <li data-stage="SENDING TO BOARD">SENDING TO BOARD</li>
+            <li data-stage="WAITING FOR BOARD">WAITING FOR BOARD</li>
+            <li data-stage="ACCEPTED — RECEIPT AVAILABLE">ACCEPTED — RECEIPT AVAILABLE</li>
+          </ol>
+        </div>
+
+        <div id="si-result" class="panel hidden">
+          <div class="panel-head"><h3>Acceptance</h3><span id="si-result-state" class="badge ok">ACCEPTED</span></div>
+          <dl class="key-value">
+            <div class="kv-row"><dt>Sequence</dt><dd id="si-seq">—</dd></div>
+            <div class="kv-row"><dt>Epoch</dt><dd id="si-epoch">—</dd></div>
+            <div class="kv-row"><dt>TX ID prefix</dt><dd id="si-txid">—</dd></div>
+            <div class="kv-row"><dt>Receipt signature</dt><dd id="si-sig">—</dd></div>
+            <div class="kv-row"><dt>Transcript root prefix</dt><dd id="si-root">—</dd></div>
+          </dl>
+          <div class="btn-row">
+            <button id="btn-copy-txid" class="btn btn-secondary" type="button">Copy TX ID</button>
+            <button id="btn-show-receipt" class="btn btn-secondary" type="button">Show Full Receipt</button>
+            <button id="btn-verify-receipt" class="btn btn-secondary" type="button">Verify Receipt</button>
+            <button id="btn-export-receipt" class="btn btn-secondary" type="button">Export Receipt</button>
+          </div>
+          <pre id="si-receipt-raw" class="raw-log hidden"></pre>
+        </div>
+      </section>
+
+      <!-- ============ 04 Receipts ============ -->
+      <section id="panel-receipts" class="screen" role="tabpanel" aria-labelledby="tab-receipts" tabindex="0" hidden>
+        <div class="screen-head">
+          <h2>Receipts</h2>
+          <span class="screen-sub">Accepted intents known to this session. Times are device-logical, not wall-clock.</span>
+        </div>
+
+        <div class="panel">
+          <div class="field-row">
+            <div class="field">
+              <label for="rc-filter-epoch">Epoch</label>
+              <input id="rc-filter-epoch" type="text" placeholder="any" inputmode="numeric" />
+            </div>
+            <div class="field">
+              <label for="rc-filter-seq">Sequence</label>
+              <input id="rc-filter-seq" type="text" placeholder="any" inputmode="numeric" />
+            </div>
+            <div class="field">
+              <label for="rc-filter-txid">TX ID</label>
+              <input id="rc-filter-txid" type="text" placeholder="prefix" />
+            </div>
+            <div class="field">
+              <label for="rc-filter-status">Status</label>
+              <select id="rc-filter-status">
+                <option value="any">any</option>
+                <option value="receipt">receipt available</option>
+                <option value="locator">locator only</option>
+                <option value="missing">missing</option>
+              </select>
+            </div>
+            <button id="btn-receipt-refresh" class="btn btn-secondary" type="button">Refresh</button>
+          </div>
+
+          <p id="rc-error" class="callout danger hidden"></p>
+          <p id="rc-empty" class="state-line" data-state="empty">No receipts in this session. Open an epoch and submit an intent, or export a closed epoch from the Epoch screen.</p>
+
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th scope="col">Seq</th>
+                  <th scope="col">Epoch</th>
+                  <th scope="col">TX ID</th>
+                  <th scope="col">Accepted (device ms)</th>
+                  <th scope="col" class="col-optional">Receipt</th>
+                  <th scope="col" class="col-optional">Signature</th>
+                  <th scope="col" class="col-optional">Final position</th>
+                  <th scope="col">Completeness</th>
+                </tr>
+              </thead>
+              <tbody id="rc-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="rc-detail" class="panel hidden">
+          <div class="panel-head"><h3 id="rc-detail-title">Receipt detail</h3><span id="rc-detail-badge" class="badge muted">—</span></div>
+          <p id="rc-locator-note" class="callout warn hidden">LOCATOR ONLY — FULL RECEIPT NOT LOADED</p>
+          <dl class="key-value">
+            <div class="kv-row"><dt>Sequence</dt><dd id="rc-d-seq">—</dd></div>
+            <div class="kv-row"><dt>Epoch</dt><dd id="rc-d-epoch">—</dd></div>
+            <div class="kv-row"><dt>TX ID</dt><dd id="rc-d-txid">—</dd></div>
+            <div class="kv-row"><dt>Device ID</dt><dd id="rc-d-device">—</dd></div>
+            <div class="kv-row"><dt>Transcript root</dt><dd id="rc-d-root">—</dd></div>
+            <div class="kv-row"><dt>Cell hash</dt><dd id="rc-d-cell">—</dd></div>
+            <div class="kv-row"><dt>Ordering rule hash</dt><dd id="rc-d-rule">—</dd></div>
+            <div class="kv-row"><dt>Counter value</dt><dd id="rc-d-counter">—</dd></div>
+          </dl>
+          <div class="btn-row">
+            <button id="btn-rc-verify" class="btn btn-secondary" type="button">Verify Receipt</button>
+            <button id="btn-rc-export" class="btn btn-secondary" type="button">Export Receipt</button>
+            <button id="btn-rc-close" class="btn btn-quiet" type="button">Close panel</button>
+          </div>
+          <pre id="rc-d-verifier" class="raw-log hidden"></pre>
+        </div>
+      </section>
+
+      <!-- ============ 05 Verify Evidence ============ -->
+      <section id="panel-verify" class="screen" role="tabpanel" aria-labelledby="tab-verify" tabindex="0" hidden>
+        <div class="screen-head">
+          <h2>Verify Evidence</h2>
+          <span class="screen-sub">A locator match, a bundle parse, and a signature check are separate results. They are never collapsed into one green state.</span>
+        </div>
+
+        <div class="panel">
+          <div class="field">
+            <label for="ve-token">Full receipt token</label>
+            <textarea id="ve-token" class="mono" rows="3" placeholder="GO1.&lt;base64url token&gt; (full signed receipt)"></textarea>
+            <span class="field-hint">This is the only input that can produce a signature-verified receipt result.</span>
+          </div>
+
+          <div class="field">
+            <label for="ve-locator">Compact locator (OLED QR)</label>
+            <input id="ve-locator" type="text" placeholder="GO1C:&lt;epoch&gt;:&lt;seq&gt;:&lt;tx12&gt;:&lt;root12&gt;" />
+            <span class="field-hint">A locator is an index, not a signature. It can never render VERIFIED.</span>
+          </div>
+
+          <div class="field">
+            <label for="ve-bundle">Epoch bundle files</label>
+            <input id="ve-bundle" type="file" multiple />
+            <span class="field-hint">device_public_key.json, epoch_open.json, accepted.json, close.json, executed_block.json</span>
+          </div>
+
+          <div class="field">
+            <label for="ve-expected-fp">Expected device fingerprint (manual, out-of-band)</label>
+            <input id="ve-expected-fp" type="text" placeholder="eight words or device_id hex read from the board" />
+            <span class="field-hint">Read this off the OLED or a serial/console channel yourself. Pasting the value the browser already shows is TOFU, not pinning.</span>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-ve-pin" class="btn btn-secondary" type="button">Pin Expected Fingerprint</button>
+            <button id="btn-ve-clear-pin" class="btn btn-quiet" type="button">Clear Pin</button>
+            <span id="ve-pin-state" class="badge muted">UNPINNED</span>
+          </div>
+          <p id="ve-pin-error" class="callout danger hidden"></p>
+
+          <div class="field">
+            <label for="ve-verifier">Verifier</label>
+            <select id="ve-verifier">
+              <option value="js">In-browser independent JS verifier</option>
+              <option value="cli">Python/CLI verifier (command shown, run outside the browser)</option>
+            </select>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-ve-verify" class="btn btn-primary" type="button">Verify</button>
+            <button id="btn-ve-load-valid" class="btn btn-secondary" type="button">Load Valid Fixture</button>
+            <button id="btn-ve-load-omission" class="btn btn-secondary" type="button">Load Omission Fixture</button>
+            <button id="btn-ve-load-withheld" class="btn btn-secondary" type="button">Load Prev-Close-Missing Fixture</button>
+          </div>
+
+          <pre id="ve-cli" class="raw-log hidden"></pre>
+          <p id="ve-state" class="state-line" data-state="empty">Awaiting receipt token, locator, or bundle.</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Verification result</h3><span id="ve-overall" class="badge muted">NOT CHECKED</span></div>
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr><th scope="col">Check</th><th scope="col">Result</th></tr>
+              </thead>
+              <tbody id="ve-checks">
+                <tr><td>Format / decode</td><td id="ve-check-format">NOT CHECKED</td></tr>
+                <tr><td>Full receipt present</td><td id="ve-check-receipt">NOT CHECKED</td></tr>
+                <tr><td>Receipt signature</td><td id="ve-check-signature">NOT CHECKED</td></tr>
+                <tr><td>Device identity</td><td id="ve-check-identity">NOT CHECKED</td></tr>
+                <tr><td>Epoch association</td><td id="ve-check-epoch">NOT CHECKED</td></tr>
+                <tr><td>Sequence and transcript chain</td><td id="ve-check-chain">NOT CHECKED</td></tr>
+                <tr><td>Close signature</td><td id="ve-check-close">NOT CHECKED</td></tr>
+                <tr><td>Ordered-list hash</td><td id="ve-check-orderhash">NOT CHECKED</td></tr>
+                <tr><td>Executed order comparison</td><td id="ve-check-exec">NOT CHECKED</td></tr>
+                <tr><td>Rollback witness</td><td id="ve-check-witness">NOT CHECKED</td></tr>
+                <tr><td>Evidence completeness</td><td id="ve-check-complete">NOT CHECKED</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <pre id="ve-output" class="raw-log">Awaiting ticket or fixture...</pre>
+        </div>
+      </section>
+
+      <!-- ============ 06 Diagnostics ============ -->
+      <section id="panel-diagnostics" class="screen" role="tabpanel" aria-labelledby="tab-diagnostics" tabindex="0" hidden>
+        <div class="screen-head">
+          <h2>Diagnostics</h2>
+          <span class="screen-sub">Read-only inspection. Values the protocol does not report are marked NO TELEMETRY instead of guessed.</span>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Identity and pinning</h3></div>
+          <dl class="key-value">
+            <div class="kv-row"><dt>Fingerprint (words)</dt><dd id="dg-fingerprint">—</dd></div>
+            <div class="kv-row"><dt>Device ID</dt><dd id="dg-identity">—</dd></div>
+            <div class="kv-row"><dt>Pin state</dt><dd id="dg-pinning">UNPINNED</dd></div>
+            <div class="kv-row"><dt>Firmware build ID</dt><dd id="dg-firmware">—</dd></div>
+            <div class="kv-row"><dt>Boot report hash</dt><dd id="dg-posture">-</dd></div>
+            <div class="kv-row"><dt>Rollback detection</dt><dd id="dg-rollback">-</dd></div>
+            <div class="kv-row"><dt>Provisioned</dt><dd id="dg-provisioned">-</dd></div>
+          </dl>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Capability ledger</h3><span id="capability-state" class="badge muted">loading</span></div>
+          <p id="capability-note" class="field-hint">Capability status is rendered from <code>evidence/ledger.json</code>. A board test in the ledger is a PREVIOUS BUILD TEST unless a test report matches this build ID.</p>
+          <div id="capability-grid" class="chip-grid"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Isolation probe</h3><span class="badge warn">SACRIFICIAL PROCESS</span></div>
+          <p class="callout warn">This spawns a sacrificial PID 10+ probe inside the board to exercise Sv32 page faults and Keystore/I2C denial mid-epoch. Do not run it on an unknown or production deployment without understanding the test. It is an explicit operator action, never a side effect of submitting an intent.</p>
+          <div class="btn-row">
+            <button id="btn-diag-probe" class="btn btn-danger" type="button">Run Live Isolation Probe</button>
+            <button id="btn-diag-refresh" class="btn btn-secondary" type="button">Refresh Diagnostics</button>
+          </div>
+          <pre id="dg-probe-output" class="raw-log">Probe not run.</pre>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Subsystems</h3></div>
+          <dl class="key-value">
+            <div class="kv-row"><dt>Process IDs</dt><dd id="dg-pids">NO TELEMETRY</dd></div>
+            <div class="kv-row"><dt>Keystore access</dt><dd id="dg-keystore">NOT PROBED (never prints key bytes)</dd></div>
+            <div class="kv-row"><dt>OWC read / increment</dt><dd id="dg-owc">—</dd></div>
+            <div class="kv-row"><dt>RRAM journal</dt><dd id="dg-rram">—</dd></div>
+            <div class="kv-row"><dt>TRNG</dt><dd id="dg-trng">NO TELEMETRY</dd></div>
+            <div class="kv-row"><dt>BIO grants</dt><dd id="dg-bio">NO TELEMETRY</dd></div>
+            <div class="kv-row"><dt>OLED</dt><dd id="dg-oled">NO TELEMETRY</dd></div>
+          </dl>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Error and event history</h3></div>
+          <ul id="dg-events" class="event-list" aria-label="Diagnostic event history"></ul>
+          <p id="dg-events-empty" class="state-line" data-state="empty">No diagnostic events yet.</p>
+        </div>
+      </section>
+
+      <!-- ============ 07 Demo Lab ============ -->
+      <section id="panel-demo" class="screen" role="tabpanel" aria-labelledby="tab-demo" tabindex="0" hidden>
+        <div class="screen-head">
+          <h2>Demo Lab</h2>
+          <span class="screen-sub">Simulation and adversarial fixtures only. Nothing on this page touches board RRAM.</span>
+        </div>
+
+        <div id="demo-banner" class="demo-banner">SIMULATION — NO BOARD OPERATION</div>
+        <div id="demo-return-row" class="btn-row hidden">
+          <button id="btn-demo-return" class="btn btn-secondary" type="button">Return to Live Board</button>
+        </div>
+
+        <div class="panel demo-panel">
+          <div class="panel-head"><h3>Browser simulation</h3><span id="demo-mode-note" class="badge warn">SIMULATION</span></div>
+          <p class="field-hint">In-browser state machine producing real GO-v2 fixed-binary artifacts, verified independently by <code>verifier/js/glass_verify.mjs</code>. The simulated device key is ephemeral per browser session.</p>
+
+          <div class="status-strip">
+            <div class="status-item"><div class="status-label">State</div><div id="demo-state" class="status-value">Idle</div></div>
+            <div class="status-item"><div class="status-label">Epoch</div><div id="demo-epoch" class="status-value">0</div></div>
+            <div class="status-item"><div class="status-label">Accepted</div><div id="demo-count" class="status-value">0</div></div>
+            <div class="status-item"><div class="status-label">Sim budget</div><div id="demo-budget" class="status-value">82</div></div>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-demo-open" class="btn btn-primary" type="button">Open Simulated Epoch</button>
+            <button id="btn-demo-fill" class="btn btn-secondary" type="button">Submit Three Sample Intents</button>
+            <button id="btn-demo-close" class="btn btn-warning" type="button">Close Simulated Epoch</button>
+            <button id="btn-guided-start" class="btn btn-secondary" type="button">Start Guided Walkthrough</button>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="demo-note-user">Simulated sender</label>
+              <select id="demo-note-user">
+                <option value="alice">alice</option>
+                <option value="bob">bob</option>
+                <option value="carol">carol</option>
+                <option value="dave">dave</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="demo-note-msg">Simulated message</label>
+              <input id="demo-note-msg" type="text" value="coffee for bob" maxlength="64" />
+            </div>
+            <button id="btn-demo-send" class="btn btn-secondary" type="button">Submit Simulated Intent</button>
+          </div>
+
+          <label class="checkline">
+            <input id="chk-blackhole-usb" type="checkbox" />
+            <span>Simulate a blackholed USB receipt (recover the locator from the OLED GO1C QR path).</span>
+          </label>
+
+          <p id="demo-close-status" class="state-line">Close stage: IDLE</p>
+          <div id="demo-queue" class="queue-list"></div>
+          <p id="guided-caption" class="field-hint">Guided walkthrough idle.</p>
+        </div>
+
+        <div class="panel demo-panel">
+          <div class="panel-head"><h3>Adversarial checks</h3></div>
+          <p class="field-hint">The verifier is the single shared implementation. These buttons re-run it against deliberately broken inputs and report exactly what the check proves and does not prove.</p>
+          <div class="btn-row">
+            <button id="atk-honest" class="btn btn-success" type="button" disabled>Run Honest Copy</button>
+            <button id="atk-omit" class="btn btn-danger" type="button" disabled>Omit One Accepted Intent</button>
+            <button id="atk-inject" class="btn btn-danger" type="button" disabled>Inject Unaccepted Intent</button>
+            <button id="atk-reorder" class="btn btn-danger" type="button" disabled>Reorder Two Intents</button>
+            <button id="atk-rewind" class="btn btn-danger" type="button">Rollback Fixture</button>
+            <button id="atk-withhold" class="btn btn-danger" type="button">Missing Previous Close</button>
+            <button id="atk-wrong-device" class="btn btn-danger" type="button">Impostor Device Key</button>
+            <button id="btn-slash-bond" class="btn btn-danger" type="button" disabled>Slash Bond On-Chain (Anvil)</button>
+          </div>
+          <p id="slash-status" class="field-hint"></p>
+
+          <div class="btn-row">
+            <button id="btn-download-bundle" class="btn btn-secondary" type="button" disabled>Download Signed Evidence (.json)</button>
+            <a id="latest-ticket-link" class="badge live hidden" target="_blank" rel="noopener">Open GO1 Ticket Card</a>
+          </div>
+
+          <div id="qr-card" class="panel panel-flat hidden">
+            <canvas id="receipt-qr-canvas" class="qr-canvas" width="180" height="180"></canvas>
+            <div class="qr-meta">
+              <div class="qr-title">Scannable GO1 receipt QR</div>
+              <div id="qr-caption" class="qr-caption">Scan with a phone or open receipt.html to verify Ed25519 against a pinned device_id offline.</div>
+              <button id="btn-copy-token" class="btn btn-secondary" type="button">Copy GO1 Token</button>
+            </div>
+          </div>
+
+          <div id="gotcha-card" class="gotcha hidden">
+            <span id="gotcha-code" class="badge">—</span>
+            <h3 id="gotcha-title">—</h3>
+            <div id="gotcha-headline" class="field-hint">—</div>
+            <p id="gotcha-plain"></p>
+            <div class="gotcha-split">
+              <div class="limit-box">
+                <h4>What this check proves</h4>
+                <ul id="gotcha-proves"></ul>
+              </div>
+              <div class="limit-box">
+                <h4>What this check does not prove</h4>
+                <ul id="gotcha-limits"></ul>
+              </div>
+            </div>
+            <pre id="gotcha-raw" class="raw-log"></pre>
+          </div>
+        </div>
+
+        <div class="panel demo-panel">
+          <div class="panel-head"><h3>Guided walkthrough and evidence ledger</h3></div>
+          <div id="guided-posture-banner" class="callout warn">PLATFORM_POSTURE: loading posture confession (self-reported; a reflashed device can omit or lie)...</div>
+          <p class="field-hint">Claims, silicon blocks, and limits are rendered from <code>evidence/ledger.json</code> via safe DOM text nodes.</p>
+          <h3>Showpiece and gate labels</h3>
+          <div id="guided-claims-list"></div>
+          <h3>Bao1x chip map</h3>
+          <div id="guided-chip-map"></div>
+          <h3>Documented limits</h3>
+          <div id="guided-limits-list"></div>
+        </div>
+      </section>
+
+      <!-- ============ 08 Settings ============ -->
+      <section id="panel-settings" class="screen" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+        <div class="screen-head">
+          <h2>Settings</h2>
+          <span class="screen-sub">Target selection, manual fingerprint pinning, and the first-run checklist.</span>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>First-run checklist</h3></div>
+          <ol class="stage-list">
+            <li>1. Connect the Dabao board with a USB data cable.</li>
+            <li>2. Select <strong>USB HID</strong> as the target.</li>
+            <li>3. Read the device fingerprint from the OLED or an independent serial/console output.</li>
+            <li>4. Compare the complete fingerprint out-of-band.</li>
+            <li>5. Pin the expected fingerprint manually below.</li>
+            <li>6. Read device status from Overview.</li>
+            <li>7. Confirm firmware mode and the SELF-REPORTED build limitations.</li>
+            <li>8. Open an epoch on the Epoch screen.</li>
+            <li>9. Submit a test intent from Submit Intent.</li>
+            <li>10. Verify and export the receipt from Receipts or Verify Evidence.</li>
+          </ol>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Target and transport</h3></div>
+          <div class="field">
+            <label for="set-target">Target</label>
+            <select id="set-target">
+              <option value="hid">Physical device over USB HID</option>
+              <option value="emulator">Local emulator (host process)</option>
+            </select>
+            <span class="field-hint">Changing the target requires restarting <code>glassctl serve</code> with the matching transport; this control records intent only and never reconfigures the bridge silently.</span>
+          </div>
+          <div class="field">
+            <label for="set-port">Local bridge port</label>
+            <input id="set-port" type="text" value="8787" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label for="set-refresh">Event refresh interval</label>
+            <select id="set-refresh">
+              <option value="0">Manual only</option>
+              <option value="3000">3 seconds</option>
+              <option value="5000" selected>5 seconds</option>
+              <option value="15000">15 seconds</option>
+            </select>
+          </div>
+          <label class="checkline">
+            <input id="set-readonly" type="checkbox" />
+            <span>Client-side mutation lock. This disables Open/Close/Submit/Probe buttons in this browser only; it does not change the bridge <code>--read-only</code> configuration.</span>
+          </label>
+          <label class="checkline">
+            <input id="set-motion" type="checkbox" />
+            <span>Reduce motion (also follows the operating system preference).</span>
+          </label>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Pinned device fingerprint</h3><span id="set-pin-state" class="badge muted">UNPINNED</span></div>
+          <p class="callout warn">Pin only the fingerprint you read from the board itself (OLED) or another independent channel. Pinning a value the browser reported to you is DEVELOPMENT / TOFU and cannot detect an impostor emulator.</p>
+          <div class="field">
+            <label for="set-pin-input">Expected fingerprint (words or hex)</label>
+            <input id="set-pin-input" type="text" placeholder="eight words or 64-hex device_id" />
+          </div>
+          <div class="field">
+            <label for="set-pin-channel">Where did you read it?</label>
+            <select id="set-pin-channel">
+              <option value="oled">Board OLED (independent)</option>
+              <option value="console">Serial / console output (independent)</option>
+              <option value="none">No independent channel available (TOFU)</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button id="btn-set-pin" class="btn btn-primary" type="button">Pin Fingerprint</button>
+            <button id="btn-set-pin-clear" class="btn btn-quiet" type="button">Clear Pin</button>
+          </div>
+          <p id="set-pin-error" class="callout danger hidden"></p>
+          <p id="set-pin-note" class="field-hint">No fingerprint pinned in this browser.</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Local-only privacy notice</h3></div>
+          <p class="field-hint">This console talks only to the locally running bridge (<code>127.0.0.1</code>). The bearer token lives in the URL fragment or session storage only; it is sent as an Authorization header on same-origin API calls, never in a query string, and never logged. Export files are written wherever your browser saves downloads — no upload occurs.</p>
+          <p class="field-hint">Export directory guidance: create a dedicated folder such as <code>evidence/exports/</code> and move downloaded bundles there so they stay with the rest of the signed evidence.</p>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="dialog-body">
+      <h2 id="help-title">Operator help</h2>
+      <ul>
+        <li>Navigate with the left list, or focus a screen tab and use the arrow keys, Home, and End.</li>
+        <li>REAL BOARD is shown only after a HID descriptor and a signed status handshake succeed.</li>
+        <li>SEALING means the close request was sent and the device has not answered yet. There is no pre-roll animation.</li>
+        <li>A GO1C locator is an index, never a signature. Locator-only input cannot show VERIFIED.</li>
+        <li>Pin the fingerprint you read from the board, not the value this page displays.</li>
+        <li>Read-only mode disables mutations in this browser and the bridge refuses them as well.</li>
+      </ul>
+    </div>
+    <div class="dialog-actions">
+      <button id="btn-help-close" class="btn btn-primary" type="button">Close</button>
+    </div>
+  </dialog>
 
   <script type="module" src="app.js"></script>
 </body>

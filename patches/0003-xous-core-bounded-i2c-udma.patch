@@ -1,0 +1,48 @@
+diff --git a/libs/bao1x-hal/src/udma/i2c.rs b/libs/bao1x-hal/src/udma/i2c.rs
+index 8ab0fa830..237f8a921 100644
+--- a/libs/bao1x-hal/src/udma/i2c.rs
++++ b/libs/bao1x-hal/src/udma/i2c.rs
+@@ -219,6 +219,35 @@ impl<'a> I2cDriver<'a> {
+ 
+     // always blocks
+     fn send_cmd_list(&mut self, cmds: &[I2cCmd]) {
++        self.enqueue_cmd_list(cmds);
++        // A stuck bus (device holding SDA/SCL, bad wiring) must not hang this
++        // thread forever: the HAL server is single-threaded, so an unbounded wait
++        // here would take down every other HAL user (one-way counter, TRNG, BIO)
++        // with it. Give the transfer a generous budget, then reset the block.
++        let mut spins = 0usize;
++        while self.udma_busy(Bank::Custom) {
++            spins += 1;
++            if spins > TIMEOUT_ITERS {
++                crate::println!("i2c: UDMA command list did not complete; resetting block");
++                self.udma_reset(Bank::Custom);
++                self.udma_reset(Bank::Tx);
++                self.udma_reset(Bank::Rx);
++                self.udma_global.reset(match self.channel {
++                    I2cChannel::Channel0 => PeriphId::I2c0,
++                    I2cChannel::Channel1 => PeriphId::I2c1,
++                    I2cChannel::Channel2 => PeriphId::I2c2,
++                    I2cChannel::Channel3 => PeriphId::I2c3,
++                });
++                // Re-arm the divider but do not wait again: if the bus is still
++                // stuck we must still return to the server loop.
++                self.enqueue_cmd_list(&[I2cCmd::Config(self.divider)]);
++                self.pending.take();
++                return;
++            }
++        }
++    }
++
++    fn enqueue_cmd_list(&mut self, cmds: &[I2cCmd]) {
+         assert!(cmds.len() < MAX_I2C_CMDLEN);
+         for (cmd, dst) in cmds.iter().zip(self.cmd_buf.iter_mut()) {
+             *dst = (*cmd).into();
+@@ -228,7 +257,6 @@ impl<'a> I2cDriver<'a> {
+         unsafe {
+             self.udma_enqueue(Bank::Custom, &self.cmd_buf_phys[..cmds.len()], CFG_EN);
+         }
+-        while self.udma_busy(Bank::Custom) {}
+     }
+ 
+     fn push_cmd(&mut self, cmd: I2cCmd) {

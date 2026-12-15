@@ -11,19 +11,31 @@ pub const SH1106_HEIGHT: usize = 64;
 pub const SH1106_PAGES: usize = SH1106_HEIGHT / 8; // 8 rows of 8px pages
 pub const SH1106_COL_OFFSET: u8 = 2; // 1.3" SH1106 132-col controller mapped cleanly to 128px panel
 pub const SH1106_ADDR: u8 = 0x3C;
+/// Alternate 7-bit address some 0.96"/1.3" modules are strapped to.
+pub const SH1106_ADDR_ALT: u8 = 0x3D;
 
 /// SH1106 init sequence (verify `0xAD, 0x8B` DC-DC boost setting against your exact module datasheet).
+///
+/// This must be sent once before any frame: the controller powers up with the
+/// display **off** and the charge pump **disabled**, so a stream of graphics
+/// data alone leaves the glass blank. Both charge-pump dialects are included
+/// because a module can be populated with either controller and the foreign
+/// command pair is a no-op on the other part:
+///   * `0xAD, 0x8B` - SH1106 internal DC-DC on
+///   * `0x8D, 0x14` - SSD1306 charge pump on
 pub const SH1106_INIT_CMDS: &[u8] = &[
     0xAE, // Display OFF
     0xD5, 0x80, // Display clock divide
     0xA8, 0x3F, // Multiplex 1/64
     0xD3, 0x00, // Display offset = 0
     0x40, // Start line = 0
-    0xAD, 0x8B, // Internal DC-DC charge pump enable (common SH1106 default; check datasheet)
+    0xAD, 0x8B, // SH1106: internal DC-DC charge pump enable
+    0x8D, 0x14, // SSD1306: charge pump enable (ignored by an SH1106)
     0xA1, // Segment remap (normal)
     0xC8, // COM scan direction remapped
     0xDA, 0x12, // COM pins hardware config
     0x81, 0x7F, // Contrast mid
+    0xA4, // Resume display from GDDRAM (not "entire display on")
     0xA6, // Normal display (0xA7 = inverted)
     0xAF, // Display ON
 ];
@@ -68,6 +80,7 @@ pub enum ScreenPage<'a> {
     },
 }
 
+#[derive(Clone, Copy)]
 pub struct Sh1106Frame {
     pub pages: [[u8; SH1106_WIDTH]; SH1106_PAGES],
     pub inverted: bool,

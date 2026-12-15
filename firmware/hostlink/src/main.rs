@@ -1,6 +1,11 @@
 use std::num::NonZeroUsize;
 
+mod bulkhead;
+
 const SERVER_NAME_ORDERERD: &str = "glass-ordererd!!";
+/// Must match `ordererd`'s constant byte-for-byte (Xous names are 16 bytes).
+#[cfg(target_os = "xous")]
+const SERVER_NAME_DIAG: &str = "glass-diag\0\0\0\0\0\0";
 const MAX_FRAME_LEN: usize = 131_072;
 const TYPE_CUSTOM: u8 = 0x02;
 const TYPE_PROBE: u8 = 0x03;
@@ -51,8 +56,23 @@ fn run_transport(ordererd_conn: xous::CID, ipc_buf: &mut PageAlignedBuf) -> ! {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let addr =
-        std::env::var("GLASS_ORDER_EMU_ADDR").unwrap_or_else(|_| "127.0.0.1:7600".to_string());
+    // Address the emulated device listens on. `GLASS_ORDER_EMU_ADDR` is canonical;
+    // `GLASS_ORDER_HOSTLINK_LISTEN` is accepted as an alias for older launchers so
+    // that overriding the port cannot silently fall back to the default.
+    let addr = match (
+        std::env::var("GLASS_ORDER_EMU_ADDR"),
+        std::env::var("GLASS_ORDER_HOSTLINK_LISTEN"),
+    ) {
+        (Ok(a), Ok(b)) => {
+            if a != b {
+                log::warn!("GLASS_ORDER_EMU_ADDR={a} and GLASS_ORDER_HOSTLINK_LISTEN={b} differ; using GLASS_ORDER_EMU_ADDR");
+            }
+            a
+        }
+        (Ok(a), Err(_)) => a,
+        (Err(_), Ok(b)) => b,
+        (Err(_), Err(_)) => "127.0.0.1:7600".to_string(),
+    };
     let listener = TcpListener::bind(&addr).expect("bind emulator TCP listener");
     log::info!("hostlink listening on {addr}");
 
@@ -535,12 +555,254 @@ fn send_hid_frame(usb: &usb_bao1x::UsbHid, frame_type: u8, payload: &[u8]) {
 }
 
 #[cfg(target_os = "xous")]
-fn run_transport(ordererd_conn: xous::CID, ipc_buf: &mut PageAlignedBuf) -> ! {
+const TYPE_DIAG: u8 = 0x05;
+/// Exact CBOR of `OrdererRequest::Ping` (pinned by a test in `ordererd`).
+#[cfg(target_os = "xous")]
+const PING_REQ: [u8; 10] = [0xA1, 0x63, b'c', b'm', b'd', 0x64, b'P', b'i', b'n', b'g'];
+/// Exact CBOR of `OrdererResponse::OkPong` (pinned by a test in `ordererd`).
+#[cfg(target_os = "xous")]
+const PONG_RESP: [u8; 13] = [
+    0xA1, 0x64, b'k', b'i', b'n', b'd', 0x66, b'O', b'k', b'P', b'o', b'n', b'g',
+];
+
+/// Hand-encoded `{"kind":{"Err":{"code":N,"message":"..."}}}` - the same shape
+/// `ciborium` produces for `OrdererResponse::Err`, so `glassctl` decodes it
+/// normally. Used when the bulkhead answers instead of `ordererd`.
+fn cbor_err(code: u64, msg: &str) -> Vec<u8> {
+    fn uint(v: &mut Vec<u8>, n: u64) {
+        if n < 24 {
+            v.push(n as u8);
+        } else if n < 256 {
+            v.push(0x18);
+            v.push(n as u8);
+        } else {
+            v.push(0x19);
+            v.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+    }
+    fn text(v: &mut Vec<u8>, s: &str) {
+        let n = s.len();
+        if n < 24 {
+            v.push(0x60 | n as u8);
+        } else if n < 256 {
+            v.push(0x78);
+            v.push(n as u8);
+        } else {
+            v.push(0x79);
+            v.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        v.extend_from_slice(s.as_bytes());
+    }
+    let mut v = vec![0xA3];
+    text(&mut v, "kind");
+    text(&mut v, "Err");
+    text(&mut v, "code");
+    uint(&mut v, code);
+    text(&mut v, "message");
+    text(&mut v, msg);
+    v
+}
+
+#[cfg(any(target_os = "xous", test))]
+struct Job {
+    /// Monotonic request id; replies are matched against it so a late reply to a
+    /// timed-out job can never be delivered as the next job's answer.
+    seq: u32,
+    kind: u8,
+    payload: Vec<u8>,
+}
+
+#[cfg(any(target_os = "xous", test))]
+struct JobReply {
+    seq: u32,
+    kind: u8,
+    payload: Vec<u8>,
+}
+
+/// Wait for the reply carrying `seq`, discarding late replies from earlier,
+/// timed-out jobs.
+///
+/// Without the sequence match a reply that arrived just after the deadline sits
+/// in the channel and is handed to the *next* request - an off-by-one reply
+/// stream that looks like data corruption to the host.
+#[cfg(any(target_os = "xous", test))]
+fn recv_for_seq(
+    rx: &std::sync::mpsc::Receiver<JobReply>,
+    seq: u32,
+    deadline_ms: u64,
+) -> Option<JobReply> {
+    use std::sync::mpsc::TryRecvError;
+    // Polling wait, deliberately NOT `recv_timeout`: on Xous the timed-wait
+    // path blocks far beyond (observed: forever) the requested duration,
+    // which wedged this thread - and with it ping/diag - on the first
+    // timed-out job. try_recv + a short sleep is bound by construction.
+    let start = std::time::Instant::now();
+    let budget = std::time::Duration::from_millis(deadline_ms);
+    loop {
+        match rx.try_recv() {
+            Ok(reply) if reply.seq == seq => return Some(reply),
+            Ok(_stale) => continue, // late reply from a timed-out job: drop it
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {
+                if start.elapsed() >= budget {
+                    return None;
+                }
+                // yield, not sleep: std sleep on Xous has coarse/erratic
+                // granularity (see the bulkhead wedge history).
+                #[cfg(target_os = "xous")]
+                xous::yield_slice();
+                #[cfg(not(target_os = "xous"))]
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+/// The worker owns the ordererd connection and the big IPC buffer, so a stuck
+/// `lend_mut` only ever blocks this thread. It publishes its liveness in
+/// `state` so the HID thread can decide whether to dispatch.
+///
+/// The job queue is a plain Mutex<VecDeque> polled by the worker, NOT an
+/// mpsc channel: blocking `recv()` on Xous mpsc proved unreliable (the
+/// keystore broker stopped picking up jobs under it). Replies still use an
+/// mpsc channel read with try_recv polling, which works reliably.
+#[cfg(target_os = "xous")]
+fn spawn_worker(
+    ordererd_conn: xous::CID,
+    mut ipc_buf: Box<PageAlignedBuf>,
+    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+) -> (
+    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Job>>>,
+    std::sync::mpsc::Receiver<JobReply>,
+) {
+    use std::sync::atomic::Ordering;
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(
+        std::collections::VecDeque::<Job>::new(),
+    ));
+    let (rep_tx, rep_rx) = std::sync::mpsc::channel::<JobReply>();
+    let q = std::sync::Arc::clone(&queue);
+    std::thread::spawn(move || {
+        loop {
+        let job = q
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
+        let Some(job) = job else {
+            std::thread::yield_now();
+            continue;
+        };
+        state.store(bulkhead::State::Busy.as_u8(), Ordering::SeqCst);
+        let payload = match job.kind {
+            TYPE_LIVE_TRAP => execute_live_trap_report(ordererd_conn).into_bytes(),
+            TYPE_PROBE => execute_probe_report(ordererd_conn).into_bytes(),
+            _ => dispatch_to_ordererd(ordererd_conn, &mut ipc_buf, &job.payload)
+                .map(|n| ipc_buf.0[..n].to_vec())
+                .unwrap_or_default(),
+        };
+        state.store(bulkhead::State::Idle.as_u8(), Ordering::SeqCst);
+        if rep_tx
+            .send(JobReply {
+                seq: job.seq,
+                kind: job.kind,
+                payload,
+            })
+            .is_err()
+        {
+            break;
+        }
+    }
+        state.store(bulkhead::State::Dead.as_u8(), Ordering::SeqCst);
+    });
+    (queue, rep_rx)
+}
+
+/// Drain breadcrumbs forwarded by `ordererd` into `ring`, forever.
+///
+/// This must be its own thread: while the HID thread waits for the next report,
+/// `ordererd` keeps recording, and the 16-deep Xous message queue would
+/// silently drop everything past it - exactly the entries right before a hang.
+#[cfg(target_os = "xous")]
+fn spawn_diag_drain(
+    sid: xous::SID,
+    ring: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u32>>>,
+) {
+    std::thread::spawn(move || loop {
+        match xous::receive_message(sid) {
+            Ok(msg) => {
+                if let Some(sc) = msg.body.scalar_message() {
+                    if let Ok(mut r) = ring.lock() {
+                        r.push_back(sc.id as u32);
+                        while r.len() > 64 {
+                            r.pop_front();
+                        }
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    });
+}
+
+#[cfg(target_os = "xous")]
+fn format_ring(ring: &std::collections::VecDeque<u32>) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let _ = write!(s, "n={}", ring.len());
+    for e in ring {
+        let _ = write!(s, ",{:x}:{:06x}", e >> 24, e & 0x00FF_FFFF);
+    }
+    s
+}
+
+/// Self-recovery: when the worker stays stuck, warm-reboot the CPU so the
+/// device comes back on its own instead of needing a physical replug. The
+/// journal is crash-consistent by design (superblock A/B + CRC), so a reboot
+/// at any point is safe - that is the product's own power-cut guarantee.
+/// The reboot facility lives in the HAL's suspend/resume server.
+#[cfg(target_os = "xous")]
+fn request_reboot() {
+    // Opcodes from xous-core/api/xous-api-susres (Opcode enum order):
+    // RebootRequest = 7, RebootCpuConfirm = 9. Non-blocking sends: the reboot
+    // happens in the server, and we must not wait for a reply that never comes.
+    const SERVER: &str = "_Suspend/resume manager_";
+    const REBOOT_REQUEST: usize = 7;
+    const REBOOT_CPU_CONFIRM: usize = 9;
+    let Ok(xns) = xous_names::XousNames::new() else {
+        return;
+    };
+    let Ok(conn) = xns.request_connection(SERVER) else {
+        log::warn!("reboot: susres unavailable");
+        return;
+    };
+    let _ = xous::try_send_message(conn, xous::Message::new_scalar(REBOOT_REQUEST, 0, 0, 0, 0));
+    let _ = xous::try_send_message(conn, xous::Message::new_scalar(REBOOT_CPU_CONFIRM, 0, 0, 0, 0));
+    log::warn!("reboot requested after a stuck request");
+}
+
+/// Host build: the escalation policy is unit-tested, the reboot itself is not.
+#[cfg(not(target_os = "xous"))]
+fn request_reboot() {}
+
+#[cfg(target_os = "xous")]
+fn run_transport(ordererd_conn: xous::CID, ipc_buf: Box<PageAlignedBuf>, diag_sid: xous::SID) -> ! {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Arc;
     use usb_bao1x::UsbHid;
 
     let usb = UsbHid::new();
     let tt = ticktimer::Ticktimer::new().expect("ticktimer");
     log::info!("hostlink ready on USB generic-hid");
+
+    let state = Arc::new(AtomicU8::new(bulkhead::State::Idle.as_u8()));
+    let (job_queue, job_rx) = spawn_worker(ordererd_conn, ipc_buf, Arc::clone(&state));
+    let ring = Arc::new(std::sync::Mutex::new(
+        std::collections::VecDeque::<u32>::new(),
+    ));
+    spawn_diag_drain(diag_sid, Arc::clone(&ring));
+    let mut last = String::from("none");
+    let mut next_seq: u32 = 1;
+    let mut stuck_since: Option<u64> = None;
+    let mut rebooted = false;
 
     let mut rx = Vec::new();
     let mut expected_len: Option<usize> = None;
@@ -609,21 +871,108 @@ fn run_transport(ordererd_conn: xous::CID, ipc_buf: &mut PageAlignedBuf) -> ! {
             if frame.is_empty() {
                 continue;
             }
-            if frame[0] == TYPE_PROBE || frame[0] == TYPE_LIVE_TRAP {
-                let rep = if frame[0] == TYPE_LIVE_TRAP {
-                    execute_live_trap_report(ordererd_conn)
-                } else {
-                    execute_probe_report(ordererd_conn)
-                };
-                send_hid_frame(&usb, frame[0], rep.as_bytes());
+            if frame[0] == TYPE_DIAG {
+                let text = format!(
+                    "state={} deadline_ms={} last={} ring={}\n",
+                    bulkhead::State::from_u8(state.load(Ordering::SeqCst)).as_str(),
+                    bulkhead::DEADLINE_MS,
+                    last,
+                    ring.lock().map(|r| format_ring(&r)).unwrap_or_default()
+                );
+                send_hid_frame(&usb, TYPE_DIAG, text.as_bytes());
                 continue;
             }
-            if frame[0] != TYPE_CUSTOM {
-                log::warn!("unsupported hid frame type {:?}", frame.first().copied());
-            } else if let Some(resp_len) = dispatch_to_ordererd(ordererd_conn, ipc_buf, &frame[1..])
-            {
-                send_hid_frame(&usb, TYPE_CUSTOM, &ipc_buf.0[..resp_len]);
+            if frame[0] == TYPE_CUSTOM && frame[1..] == PING_REQ {
+                // Liveness of the transport, answered without touching ordererd.
+                last = String::from("ping(local)");
+                send_hid_frame(&usb, TYPE_CUSTOM, &PONG_RESP);
+                continue;
             }
+            let st = bulkhead::State::from_u8(state.load(Ordering::SeqCst));
+            if st == bulkhead::State::Dead {
+                last = String::from("refused:DEAD");
+                send_hid_frame(&usb, TYPE_CUSTOM, &cbor_err(97, "ordererd worker gone"));
+                continue;
+            }
+            // A STUCK worker is not a dead device: still try to dispatch, because
+            // the worker may have finished and gone Idle since the last timeout.
+            // A single timeout can no longer refuse every later request forever.
+            let kind = frame[0];
+            let seq = next_seq;
+            next_seq = next_seq.wrapping_add(1);
+            last = format!("type={kind:02x} len={} seq={seq}", frame.len() - 1);
+            let dispatched = {
+                let mut g = job_queue.lock().unwrap_or_else(|e| e.into_inner());
+                if g.len() >= 1 {
+                    false
+                } else {
+                    g.push_back(Job {
+                        seq,
+                        kind,
+                        payload: frame[1..].to_vec(),
+                    });
+                    true
+                }
+            };
+            if !dispatched {
+                // The worker is still inside the previous call. Do not
+                // queue behind it: answer now, keep the device alive.
+                state.store(bulkhead::State::Stuck.as_u8(), Ordering::SeqCst);
+                if stuck_since.is_none() {
+                    stuck_since = Some(now_ms);
+                }
+                last = format!("{last} BUSY");
+                send_hid_frame(
+                    &usb,
+                    TYPE_CUSTOM,
+                    &cbor_err(99, "ordererd busy; previous request still in flight"),
+                );
+                maybe_request_reboot(now_ms, &mut stuck_since, &mut rebooted);
+                continue;
+            }
+            match recv_for_seq(&job_rx, seq, bulkhead::DEADLINE_MS) {
+                Some(reply) => {
+                    state.store(bulkhead::State::Idle.as_u8(), Ordering::SeqCst);
+                    stuck_since = None;
+                    send_hid_frame(&usb, reply.kind, &reply.payload);
+                }
+                None => {
+                    state.store(bulkhead::State::Stuck.as_u8(), Ordering::SeqCst);
+                    if stuck_since.is_none() {
+                        stuck_since = Some(now_ms);
+                    }
+                    last = format!("{last} STUCK");
+                    send_hid_frame(
+                        &usb,
+                        TYPE_CUSTOM,
+                        &cbor_err(98, "ordererd did not answer in time; check diag"),
+                    );
+                    // Self-recovery: a device that has been stuck for longer
+                    // than any legitimate write gets a warm reboot instead of
+                    // waiting for a human to replug it. The journal is
+                    // crash-consistent, so this is safe by construction.
+                    maybe_request_reboot(now_ms, &mut stuck_since, &mut rebooted);
+                }
+            }
+        }
+    }
+}
+
+/// Ask the HAL to warm-reboot after this long with a wedged request path.
+const STUCK_REBOOT_MS: u64 = 20_000;
+
+fn maybe_request_reboot(
+    now_ms: u64,
+    stuck_since: &mut Option<u64>,
+    rebooted: &mut bool,
+) {
+    if *rebooted {
+        return;
+    }
+    if let Some(t0) = *stuck_since {
+        if now_ms.saturating_sub(t0) >= STUCK_REBOOT_MS {
+            *rebooted = true;
+            request_reboot();
         }
     }
 }
@@ -639,6 +988,69 @@ fn main() -> ! {
         .expect("connect to ordererd");
     log::info!("hostlink connected to ordererd");
 
-    let mut ipc_buf = Box::new(PageAlignedBuf([0u8; MAX_FRAME_LEN]));
-    run_transport(ordererd_conn, &mut ipc_buf)
+    #[cfg(target_os = "xous")]
+    let diag_sid = xns
+        .register_name(SERVER_NAME_DIAG, None)
+        .expect("register glass-diag");
+
+    let ipc_buf = Box::new(PageAlignedBuf([0u8; MAX_FRAME_LEN]));
+    #[cfg(target_os = "xous")]
+    {
+        run_transport(ordererd_conn, ipc_buf, diag_sid)
+    }
+    #[cfg(not(target_os = "xous"))]
+    {
+        let mut ipc_buf = ipc_buf;
+        run_transport(ordererd_conn, &mut ipc_buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A reply left over from a request that already timed out must never be
+    /// handed to the next request: that off-by-one reply stream looks like
+    /// corruption at the host.
+    #[test]
+    fn late_reply_for_a_timed_out_job_is_not_delivered_to_the_next_request() {
+        let (tx, rx) = std::sync::mpsc::channel::<JobReply>();
+        tx.send(JobReply {
+            seq: 1,
+            kind: 9,
+            payload: vec![1],
+        })
+        .unwrap();
+        tx.send(JobReply {
+            seq: 2,
+            kind: 9,
+            payload: vec![2],
+        })
+        .unwrap();
+        let got = recv_for_seq(&rx, 2, 500).expect("reply for seq 2");
+        assert_eq!(got.seq, 2);
+        assert_eq!(got.payload, vec![2]);
+    }
+
+    #[test]
+    fn missing_reply_times_out_and_reports_none() {
+        let (_tx, rx) = std::sync::mpsc::channel::<JobReply>();
+        let t0 = Instant::now();
+        assert!(recv_for_seq(&rx, 7, 80).is_none());
+        assert!(t0.elapsed() >= Duration::from_millis(80));
+    }
+
+    #[test]
+    fn reboot_escalation_fires_once_after_the_stuck_window() {
+        let mut since = Some(1_000u64);
+        let mut rebooted = false;
+        maybe_request_reboot(1_000 + STUCK_REBOOT_MS - 1, &mut since, &mut rebooted);
+        assert!(!rebooted, "must not fire before the window");
+        maybe_request_reboot(1_000 + STUCK_REBOOT_MS, &mut since, &mut rebooted);
+        assert!(rebooted, "must fire at the window");
+        let mut seen = rebooted;
+        maybe_request_reboot(1_000 + STUCK_REBOOT_MS * 3, &mut since, &mut seen);
+        assert!(seen, "must not re-arm after firing");
+    }
 }
