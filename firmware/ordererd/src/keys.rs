@@ -99,6 +99,7 @@ impl<J, R> Broker<J, R> {
             let job = lock(&q).pop_front();
             match job {
                 Some((job, slot)) => {
+                    crate::crumb(crate::diag::Tag::KeysOwc, 0x5000);
                     let r = execute(job);
                     *lock(&slot) = Some(r);
                 }
@@ -118,12 +119,21 @@ impl<J, R> Broker<J, R> {
             }
             g.push_back((job, Arc::clone(&slot)));
         }
+        crate::crumb(crate::diag::Tag::KeysOwc, 0x3000);
         let started = Instant::now();
+        // Clock-independent ceiling: on Xous the wall clock has been observed
+        // to stall in some threads, which would make an Instant-only deadline
+        // spin forever. Each iteration is one yield, so the count bound alone
+        // guarantees termination even if `elapsed()` never advances.
+        let max_iters: u64 = deadline.as_millis() as u64 * 25_000;
+        let mut iters: u64 = 0;
         loop {
             if let Some(r) = lock(&slot).take() {
                 return Ok(r);
             }
-            if started.elapsed() >= deadline {
+            iters += 1;
+            if started.elapsed() >= deadline || iters >= max_iters {
+                crate::crumb(crate::diag::Tag::KeysOwc, 0x4000 | (iters >> 32) as u32);
                 return Err(BrokerError::Timeout);
             }
             polite_yield();
