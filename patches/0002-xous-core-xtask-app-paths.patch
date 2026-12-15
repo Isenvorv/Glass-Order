@@ -1,0 +1,62 @@
+diff --git a/xtask/src/builder.rs b/xtask/src/builder.rs
+index 105d470..6d1b458 100644
+--- a/xtask/src/builder.rs
++++ b/xtask/src/builder.rs
+@@ -104,6 +104,18 @@ pub fn region_from_name(name_spec: &str, default_region: LoaderRegion) -> (&str,
+     }
+ }
+ 
++/// True for a Windows drive-letter prefix, such as `C:\` or `C:/`.
++///
++/// A leading drive letter must not be mistaken for the optional `name:path` form
++/// of a `BinaryFile` spec. Without this check `C:\apps\hostlink.exe` parses as
++/// name `C` with path `\apps\hostlink.exe`, so two different apps both end up
++/// named `C`; `deduplicate_processes()` then drops the second one and it never
++/// runs (with only a generic warning to show for it).
++fn has_windows_drive_prefix(spec: &str) -> bool {
++    let b = spec.as_bytes();
++    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
++}
++
+ impl From<&str> for CrateSpec {
+     fn from(spec: &str) -> CrateSpec {
+         // remote crates are specified as "name^version", i.e. "xous-names^0.9.9"
+@@ -125,8 +137,9 @@ impl From<&str> for CrateSpec {
+         // It does mean that files with a '#' character in them are mistaken for URL coded paths, and '@' as
+         // remote crates.
+         } else if spec.contains('/') || spec.contains('\\') {
+-            //optionally a BinaryFile can have a name associated with it as "name:path"
+-            if spec.find(':').is_some() {
++            //optionally a BinaryFile can have a name associated with it as "name:path",
++            // but an absolute Windows path keeps its drive-letter colon
++            if spec.find(':').is_some() && !has_windows_drive_prefix(spec) {
+                 let (name, path) = spec.split_once(':').unwrap();
+                 let (name, region) = region_from_name(name, LoaderRegion::Ram);
+                 CrateSpec::BinaryFile(Some(name.to_string()), path.to_string(), region)
+@@ -593,14 +606,24 @@ impl Builder {
+                 }
+             }
+         }
+-        if dup_indices.len() > 0 {
++        if !dup_indices.is_empty() {
+             println!("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+             // Remove in reverse order to keep indices valid after each removal
+             for (dupe_ns, dupe_i) in dup_indices.into_iter().rev() {
+                 let removed =
+                     if dupe_ns == 0 { self.services.remove(dupe_i) } else { self.apps.remove(dupe_i) };
+-                println!("WARNING: Found duplicate package name, removing later instances of {:?}", removed);
++                println!(
++                    "WARNING: duplicate package name {:?}; dropping the later instance {:?}",
++                    removed.name(),
++                    removed
++                );
+             }
++            println!(
++                "NOTE: duplicates are expected only for the built-in dabao-console. If you passed \
++                 explicit app paths, check them: an absolute Windows path (for example \
++                 C:\\apps\\hostlink.exe) used to be parsed as \"name:path\", which made several \
++                 apps collapse onto the same name and silently vanish from the image."
++            );
+             println!("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
+         }
+     }
