@@ -621,68 +621,45 @@ mod hw {
         }
     }
 
-    /// TRNG via a broker thread with a polling deadline, for the same reason
-    /// as the keystore broker: `fill_buf` is a blocking lend_mut with no
-    /// timeout of its own, and epoch-open is the first caller. A stalled TRNG
-    /// must become a typed error here, not a wedged request thread. Polling
-    /// (not recv_timeout) because Xous's timed wait is unreliable.
+    /// TRNG via the polling broker, for the same reason as the keystore
+    /// broker: `fill_buf` is a blocking lend_mut with no timeout of its own,
+    /// and epoch-open is the first caller. A stalled TRNG must become a typed
+    /// error here, not a wedged request thread.
     pub struct XousEntropy {
-        tx: std::sync::mpsc::SyncSender<(
-            usize,
-            std::sync::mpsc::SyncSender<Result<Vec<u32>, String>>,
-        )>,
+        broker: crate::keys::Broker<usize, Result<Vec<u32>, String>>,
     }
 
     impl XousEntropy {
         pub fn new(xns: &xous_names::XousNames) -> Self {
             let trng = trng::Trng::new(xns).expect("open TRNG");
-            let (tx, rx) = std::sync::mpsc::sync_channel::<(
-                usize,
-                std::sync::mpsc::SyncSender<Result<Vec<u32>, String>>,
-            )>(1);
-            std::thread::spawn(move || {
-                while let Ok((n, reply)) = rx.recv() {
-                    let mut words = vec![0u32; n];
-                    let r = trng
-                        .fill_buf(&mut words)
-                        .map(|_| words)
-                        .map_err(|e| format!("trng: {e:?}"));
-                    let _ = reply.try_send(r);
-                }
+            let broker = crate::keys::Broker::spawn(move |n| {
+                let mut words = vec![0u32; n];
+                trng.fill_buf(&mut words)
+                    .map(|_| words)
+                    .map_err(|e| format!("trng: {e:?}"))
             });
-            Self { tx }
+            Self { broker }
         }
     }
 
     impl Entropy for XousEntropy {
         fn fill_random(&mut self, out: &mut [u8]) -> Result<(), StorageError> {
-            use std::sync::mpsc::TryRecvError;
+            use crate::keys::BrokerError;
             crate::crumb(crate::diag::Tag::Trng, out.len() as u32);
             let n_words = (out.len() + 3) / 4;
-            let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-            self.tx
-                .try_send((n_words, reply_tx))
-                .map_err(|_| StorageError::Corrupt("trng broker busy/stopped".into()))?;
-            let deadline = std::time::Duration::from_millis(2_500);
-            let started = std::time::Instant::now();
-            let words = loop {
-                match reply_rx.try_recv() {
-                    Ok(Ok(words)) => break words,
-                    Ok(Err(e)) => return Err(StorageError::Corrupt(e)),
-                    Err(TryRecvError::Disconnected) => {
-                        return Err(StorageError::Corrupt("trng broker stopped".into()))
-                    }
-                    Err(TryRecvError::Empty) => {
-                        if started.elapsed() >= deadline {
-                            return Err(StorageError::Corrupt(
-                                "trng did not answer within 2500 ms (call timed out; device stays up)"
-                                    .into(),
-                            ));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(2));
-                    }
-                }
-            };
+            let words = self
+                .broker
+                .call(n_words, std::time::Duration::from_millis(2_500))
+                .map_err(|e| match e {
+                    BrokerError::Busy => StorageError::Corrupt(
+                        "trng broker busy: previous call has not returned".into(),
+                    ),
+                    BrokerError::Timeout => StorageError::Corrupt(
+                        "trng did not answer within 2500 ms (call timed out; device stays up)"
+                            .into(),
+                    ),
+                })?
+                .map_err(StorageError::Corrupt)?;
             crate::crumb(crate::diag::Tag::Trng, 0x8000_0000 | out.len() as u32);
             for (i, chunk) in out.chunks_mut(4).enumerate() {
                 let b = words[i].to_le_bytes();

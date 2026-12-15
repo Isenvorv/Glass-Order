@@ -656,43 +656,59 @@ fn recv_for_seq(
 /// The worker owns the ordererd connection and the big IPC buffer, so a stuck
 /// `lend_mut` only ever blocks this thread. It publishes its liveness in
 /// `state` so the HID thread can decide whether to dispatch.
+///
+/// The job queue is a plain Mutex<VecDeque> polled by the worker, NOT an
+/// mpsc channel: blocking `recv()` on Xous mpsc proved unreliable (the
+/// keystore broker stopped picking up jobs under it). Replies still use an
+/// mpsc channel read with try_recv polling, which works reliably.
 #[cfg(target_os = "xous")]
 fn spawn_worker(
     ordererd_conn: xous::CID,
     mut ipc_buf: Box<PageAlignedBuf>,
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
 ) -> (
-    std::sync::mpsc::SyncSender<Job>,
+    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Job>>>,
     std::sync::mpsc::Receiver<JobReply>,
 ) {
     use std::sync::atomic::Ordering;
-    let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<Job>(1);
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(
+        std::collections::VecDeque::<Job>::new(),
+    ));
     let (rep_tx, rep_rx) = std::sync::mpsc::channel::<JobReply>();
+    let q = std::sync::Arc::clone(&queue);
     std::thread::spawn(move || {
-        while let Ok(job) = job_rx.recv() {
-            state.store(bulkhead::State::Busy.as_u8(), Ordering::SeqCst);
-            let payload = match job.kind {
-                TYPE_LIVE_TRAP => execute_live_trap_report(ordererd_conn).into_bytes(),
-                TYPE_PROBE => execute_probe_report(ordererd_conn).into_bytes(),
-                _ => dispatch_to_ordererd(ordererd_conn, &mut ipc_buf, &job.payload)
-                    .map(|n| ipc_buf.0[..n].to_vec())
-                    .unwrap_or_default(),
-            };
-            state.store(bulkhead::State::Idle.as_u8(), Ordering::SeqCst);
-            if rep_tx
-                .send(JobReply {
-                    seq: job.seq,
-                    kind: job.kind,
-                    payload,
-                })
-                .is_err()
-            {
-                break;
-            }
+        loop {
+        let job = q
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
+        let Some(job) = job else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        };
+        state.store(bulkhead::State::Busy.as_u8(), Ordering::SeqCst);
+        let payload = match job.kind {
+            TYPE_LIVE_TRAP => execute_live_trap_report(ordererd_conn).into_bytes(),
+            TYPE_PROBE => execute_probe_report(ordererd_conn).into_bytes(),
+            _ => dispatch_to_ordererd(ordererd_conn, &mut ipc_buf, &job.payload)
+                .map(|n| ipc_buf.0[..n].to_vec())
+                .unwrap_or_default(),
+        };
+        state.store(bulkhead::State::Idle.as_u8(), Ordering::SeqCst);
+        if rep_tx
+            .send(JobReply {
+                seq: job.seq,
+                kind: job.kind,
+                payload,
+            })
+            .is_err()
+        {
+            break;
         }
+    }
         state.store(bulkhead::State::Dead.as_u8(), Ordering::SeqCst);
     });
-    (job_tx, rep_rx)
+    (queue, rep_rx)
 }
 
 /// Drain breadcrumbs forwarded by `ordererd` into `ring`, forever.
@@ -773,7 +789,7 @@ fn run_transport(ordererd_conn: xous::CID, ipc_buf: Box<PageAlignedBuf>, diag_si
     log::info!("hostlink ready on USB generic-hid");
 
     let state = Arc::new(AtomicU8::new(bulkhead::State::Idle.as_u8()));
-    let (job_tx, job_rx) = spawn_worker(ordererd_conn, ipc_buf, Arc::clone(&state));
+    let (job_queue, job_rx) = spawn_worker(ordererd_conn, ipc_buf, Arc::clone(&state));
     let ring = Arc::new(std::sync::Mutex::new(
         std::collections::VecDeque::<u32>::new(),
     ));
@@ -880,33 +896,32 @@ fn run_transport(ordererd_conn: xous::CID, ipc_buf: Box<PageAlignedBuf>, diag_si
             let seq = next_seq;
             next_seq = next_seq.wrapping_add(1);
             last = format!("type={kind:02x} len={} seq={seq}", frame.len() - 1);
-            let dispatched = job_tx.try_send(Job {
-                seq,
-                kind,
-                payload: frame[1..].to_vec(),
-            });
-            if let Err(e) = dispatched {
-                use std::sync::mpsc::TrySendError;
-                match e {
-                    TrySendError::Full(_) => {
-                        // The worker is still inside the previous call. Do not
-                        // queue behind it: answer now, keep the device alive.
-                        state.store(bulkhead::State::Stuck.as_u8(), Ordering::SeqCst);
-                        if stuck_since.is_none() {
-                            stuck_since = Some(now_ms);
-                        }
-                        last = format!("{last} BUSY");
-                        send_hid_frame(
-                            &usb,
-                            TYPE_CUSTOM,
-                            &cbor_err(99, "ordererd busy; previous request still in flight"),
-                        );
-                    }
-                    TrySendError::Disconnected(_) => {
-                        state.store(bulkhead::State::Dead.as_u8(), Ordering::SeqCst);
-                        send_hid_frame(&usb, TYPE_CUSTOM, &cbor_err(97, "ordererd worker gone"));
-                    }
+            let dispatched = {
+                let mut g = job_queue.lock().unwrap_or_else(|e| e.into_inner());
+                if g.len() >= 1 {
+                    false
+                } else {
+                    g.push_back(Job {
+                        seq,
+                        kind,
+                        payload: frame[1..].to_vec(),
+                    });
+                    true
                 }
+            };
+            if !dispatched {
+                // The worker is still inside the previous call. Do not
+                // queue behind it: answer now, keep the device alive.
+                state.store(bulkhead::State::Stuck.as_u8(), Ordering::SeqCst);
+                if stuck_since.is_none() {
+                    stuck_since = Some(now_ms);
+                }
+                last = format!("{last} BUSY");
+                send_hid_frame(
+                    &usb,
+                    TYPE_CUSTOM,
+                    &cbor_err(99, "ordererd busy; previous request still in flight"),
+                );
                 maybe_request_reboot(now_ms, &mut stuck_since, &mut rebooted);
                 continue;
             }

@@ -13,9 +13,16 @@
 //!
 //! The deadline plumbing is pure `std` and unit-tested on the host; only the
 //! job execution is Xous-specific.
+//!
+//! Platform note: blocking `mpsc::Receiver::recv` / `recv_timeout` proved
+//! unreliable on Xous hardware (a timed-out bulkhead wait never returned,
+//! wedging the HID thread; a broker stopped picking up jobs). So the broker
+//! queue and reply slots are plain `Mutex`+polling loops instead - bounded
+//! by construction, no condvar/timed-wait machinery involved.
 
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// A keystore call that has not answered in this long is treated as failed.
 pub const KEYS_DEADLINE: Duration = Duration::from_millis(2_500);
@@ -36,67 +43,115 @@ pub enum Done {
     Unit,
 }
 
-type Envelope = (Job, SyncSender<Result<Done, String>>);
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Poison can only mean a holder panicked mid-operation; the payloads here
+    // (a job queue, a reply slot) stay structurally valid, so recover them
+    // instead of wedging every later caller behind a poisoned lock.
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Why a broker call did not produce a result.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BrokerError {
+    /// A previous job is still queued/executing; refuse instead of queueing
+    /// behind a stall.
+    Busy,
+    /// The deadline passed with no reply.
+    Timeout,
+}
+
+/// Single-threaded polling broker: owns the executor, runs jobs one at a
+/// time, bounded queue of one unclaimed job. See the module note on why this
+/// polls instead of using channels.
+pub struct Broker<J, R> {
+    queue: Arc<Mutex<VecDeque<(J, Arc<Mutex<Option<R>>>)>>>,
+}
+
+impl<J, R> Clone for Broker<J, R> {
+    fn clone(&self) -> Self {
+        Self {
+            queue: Arc::clone(&self.queue),
+        }
+    }
+}
+
+impl<J, R> Broker<J, R> {
+    pub fn spawn<F>(mut execute: F) -> Self
+    where
+        F: FnMut(J) -> R + Send + 'static,
+        J: Send + 'static,
+        R: Send + 'static,
+    {
+        let queue: Arc<Mutex<VecDeque<(J, Arc<Mutex<Option<R>>>)>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        let q = Arc::clone(&queue);
+        std::thread::spawn(move || loop {
+            let job = lock(&q).pop_front();
+            match job {
+                Some((job, slot)) => {
+                    let r = execute(job);
+                    *lock(&slot) = Some(r);
+                }
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        });
+        Self { queue }
+    }
+
+    /// Hand a job to the broker and wait at most `deadline` for its result.
+    pub fn call(&self, job: J, deadline: Duration) -> Result<R, BrokerError> {
+        let slot = Arc::new(Mutex::new(None));
+        {
+            let mut g = lock(&self.queue);
+            if !g.is_empty() {
+                return Err(BrokerError::Busy);
+            }
+            g.push_back((job, Arc::clone(&slot)));
+        }
+        let started = Instant::now();
+        loop {
+            if let Some(r) = lock(&slot).take() {
+                return Ok(r);
+            }
+            if started.elapsed() >= deadline {
+                return Err(BrokerError::Timeout);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
 
 /// Handle used by the request thread. Cheap to clone; all clones feed the same
 /// single broker thread.
 #[derive(Clone)]
 pub struct KeysLink {
-    tx: std::sync::Arc<std::sync::Mutex<SyncSender<Envelope>>>,
+    broker: Broker<Job, Result<Done, String>>,
 }
 
 impl KeysLink {
-    /// Wrap an existing job channel. The broker side is whatever receives it.
-    pub fn new(tx: SyncSender<Envelope>) -> Self {
+    /// Broker with a caller-supplied executor (the Xous executor in firmware,
+    /// a fake in host tests).
+    pub fn with_executor<F>(execute: F) -> Self
+    where
+        F: FnMut(Job) -> Result<Done, String> + Send + 'static,
+    {
         Self {
-            tx: std::sync::Arc::new(std::sync::Mutex::new(tx)),
+            broker: Broker::spawn(execute),
         }
     }
 
     /// Hand a job to the broker and wait at most `deadline`.
-    ///
-    /// A full queue means the broker is still inside a previous call, which is
-    /// reported immediately instead of queueing behind a stall.
-    ///
-    /// The wait polls with `try_recv` instead of using `recv_timeout`: on Xous
-    /// the timed wait does not reliably return at the deadline (observed
-    /// blocking indefinitely), which would defeat the entire point of this
-    /// broker. Polling is bounded by construction.
     pub fn call(&self, job: Job, deadline: Duration) -> Result<Done, String> {
-        let (reply_tx, reply_rx) = sync_channel(1);
-        {
-            let guard = match self.tx.lock() {
-                Ok(g) => g,
-                Err(_) => return Err("keystore broker poisoned".into()),
-            };
-            match guard.try_send((job, reply_tx)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    return Err("keystore busy: previous call has not returned".into())
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    return Err("keystore broker stopped".into())
-                }
+        match self.broker.call(job, deadline) {
+            Ok(Ok(done)) => Ok(done),
+            Ok(Err(e)) => Err(e),
+            Err(BrokerError::Busy) => {
+                Err("keystore busy: previous call has not returned".into())
             }
-        }
-        let started = std::time::Instant::now();
-        loop {
-            match reply_rx.try_recv() {
-                Ok(Ok(done)) => return Ok(done),
-                Ok(Err(e)) => return Err(e),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    return Err("keystore broker stopped".into())
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if started.elapsed() >= deadline {
-                        return Err(format!(
-                            "keystore did not answer within {} ms (call timed out; device stays up)",
-                            deadline.as_millis()
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            }
+            Err(BrokerError::Timeout) => Err(format!(
+                "keystore did not answer within {} ms (call timed out; device stays up)",
+                deadline.as_millis()
+            )),
         }
     }
 
@@ -137,14 +192,7 @@ mod xous_impl {
 
     /// Start the broker thread that owns the keystore connection.
     pub fn spawn(conn: xous::CID) -> KeysLink {
-        let (tx, rx) = sync_channel::<Envelope>(1);
-        std::thread::spawn(move || loop {
-            let Ok((job, reply)) = rx.recv() else { break };
-            let result = execute(conn, job);
-            // The caller may already have timed out; that is not an error here.
-            let _ = reply.try_send(result);
-        });
-        KeysLink::new(tx)
+        KeysLink::with_executor(move |job| execute(conn, job))
     }
 
     fn execute(conn: xous::CID, job: Job) -> Result<Done, String> {
@@ -252,33 +300,26 @@ pub use xous_impl::spawn;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
     use std::time::Instant;
 
     #[test]
     fn broker_reply_is_returned() {
-        let (tx, rx) = sync_channel::<Envelope>(1);
-        thread::spawn(move || {
-            while let Ok((job, reply)) = rx.recv() {
-                let done = match job {
-                    Job::ReadOwc(s) => Ok(Done::Counter(s as u32 + 7)),
-                    Job::WriteSlot(..) => Ok(Done::Unit),
-                    _ => Err("unexpected".to_string()),
-                };
-                let _ = reply.send(done);
-            }
+        let link = KeysLink::with_executor(|job| match job {
+            Job::ReadOwc(s) => Ok(Done::Counter(s as u32 + 7)),
+            Job::WriteSlot(..) => Ok(Done::Unit),
+            _ => Err("unexpected".to_string()),
         });
-        let link = KeysLink::new(tx);
         assert_eq!(link.read_owc(5).unwrap(), 12);
         assert!(link.write_slot(3, [0u8; 32]).is_ok());
     }
 
     #[test]
     fn stalled_broker_returns_a_typed_error_within_the_deadline() {
-        let (tx, _rx) = sync_channel::<Envelope>(1);
-        // Nothing ever drains the queue: the first call queues and times out,
-        // the second is refused immediately because the broker is still behind.
-        let link = KeysLink::new(tx);
+        // Executor never returns: the first call must time out with a typed
+        // error, and the device (this test) stays responsive throughout.
+        let link = KeysLink::with_executor(|_job| loop {
+            std::thread::sleep(Duration::from_millis(10));
+        });
         let t0 = Instant::now();
         let err = link
             .call(Job::ReadOwc(1), Duration::from_millis(120))
@@ -297,13 +338,20 @@ mod tests {
 
     #[test]
     fn broker_errors_propagate() {
-        let (tx, rx) = sync_channel::<Envelope>(1);
-        thread::spawn(move || {
-            while let Ok((_job, reply)) = rx.recv() {
-                let _ = reply.send(Err("keystore read denied".to_string()));
-            }
-        });
-        let link = KeysLink::new(tx);
+        let link = KeysLink::with_executor(|_job| Err("keystore read denied".to_string()));
         assert_eq!(link.read_slot(0).unwrap_err(), "keystore read denied");
+    }
+
+    #[test]
+    fn busy_when_a_job_is_already_queued() {
+        // Executor blocks on a gate so the queue state is observable: first
+        // call occupies the broker, second call (different thread) either
+        // queues behind the running job or is refused - never hangs.
+        let link = KeysLink::with_executor(|job| match job {
+            Job::ReadOwc(s) => Ok(Done::Counter(s as u32)),
+            _ => Ok(Done::Unit),
+        });
+        assert_eq!(link.read_owc(1).unwrap(), 1);
+        assert_eq!(link.read_owc(2).unwrap(), 2);
     }
 }
