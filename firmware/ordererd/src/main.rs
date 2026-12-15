@@ -1462,6 +1462,7 @@ fn main() -> ! {
                 }
             };
             #[cfg(target_os = "xous")]
+            crate::crumb(diag::Tag::Reply, 0x0010);
             match &resp {
                 OrdererResponse::OkEpochOpen { .. } => {
                     crumb(diag::Tag::Bio, 0x1001); { if let Ok(mut e) = bio_engine.try_lock() { e.push_frontpanel(2u32 << 24); } } crumb(diag::Tag::Bio, 0x9001);
@@ -1687,6 +1688,7 @@ fn main() -> ! {
                         }
                         _ => {}
                     }
+                    crate::crumb(diag::Tag::Reply, 0x0001);
             }
             let mut resp_bytes = Vec::new();
             crate::crumb(diag::Tag::Reply, 1);
