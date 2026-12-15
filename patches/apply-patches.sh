@@ -11,6 +11,11 @@ set -euo pipefail
 #                                          stuck bus used to hang the single
 #                                          threaded HAL server (and with it the
 #                                          one-way counter and TRNG) forever
+#   0004-xous-core-bounded-u2f-tx.patch   - bounded IRQ wait in the USB HID Tx
+#                                          path: a stalled IN endpoint used to
+#                                          spin the USB service thread forever,
+#                                          wedging every HID caller (hostlink
+#                                          included) permanently
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 XOUS_DIR="${1:-$(cd "$ROOT/.." && pwd)/xous-core}"
 EXPECTED_REV="d1d4b9bca"
