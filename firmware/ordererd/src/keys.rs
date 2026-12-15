@@ -50,6 +50,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Give the CPU to another thread without relying on `thread::sleep`, whose
+/// timing on Xous hardware has proven wildly unreliable (a nominal 1 ms sleep
+/// appears to cost hundreds of ms, which made a broker round trip ~1.7 s).
+fn polite_yield() {
+    #[cfg(target_os = "xous")]
+    xous::yield_slice();
+    #[cfg(not(target_os = "xous"))]
+    std::thread::yield_now();
+}
+
 /// Why a broker call did not produce a result.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BrokerError {
@@ -92,7 +102,7 @@ impl<J, R> Broker<J, R> {
                     let r = execute(job);
                     *lock(&slot) = Some(r);
                 }
-                None => std::thread::sleep(Duration::from_millis(1)),
+                None => polite_yield(),
             }
         });
         Self { queue }
@@ -116,7 +126,7 @@ impl<J, R> Broker<J, R> {
             if started.elapsed() >= deadline {
                 return Err(BrokerError::Timeout);
             }
-            std::thread::sleep(Duration::from_millis(1));
+            polite_yield();
         }
     }
 }

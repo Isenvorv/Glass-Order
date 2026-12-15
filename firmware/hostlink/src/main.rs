@@ -647,7 +647,12 @@ fn recv_for_seq(
                 if start.elapsed() >= budget {
                     return None;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(2));
+                // yield, not sleep: std sleep on Xous has coarse/erratic
+                // granularity (see the bulkhead wedge history).
+                #[cfg(target_os = "xous")]
+                xous::yield_slice();
+                #[cfg(not(target_os = "xous"))]
+                std::thread::yield_now();
             }
         }
     }
@@ -683,7 +688,7 @@ fn spawn_worker(
             .unwrap_or_else(|e| e.into_inner())
             .pop_front();
         let Some(job) = job else {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::yield_now();
             continue;
         };
         state.store(bulkhead::State::Busy.as_u8(), Ordering::SeqCst);
