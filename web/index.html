@@ -136,6 +136,10 @@
             <button id="atk-wrong-device" class="danger">Swap Impostor Keypair</button>
           </div>
           <div class="btn-row" style="margin-top:10px">
+            <button id="btn-slash-bond" class="danger" disabled title="Permissionless on-chain fraud proof: calls GlassLog.sol on a local Anvil node through cast. Needs GLASS_LOG_ADDR, and the epoch must already be anchored (postCloseFull) with its batch executed (executeBatch) so the contradiction is on-chain.">Slash Bond On-Chain (Anvil)</button>
+            <span id="slash-status" style="font-size:0.78rem;color:var(--muted)"></span>
+          </div>
+          <div class="btn-row" style="margin-top:10px">
             <button id="btn-download-bundle" disabled>Download Signed Evidence (.json)</button>
             <a id="latest-ticket-link" class="pill hidden" target="_blank" style="color:var(--accent);text-decoration:none">Open GO1 Ticket Card &rarr;</a>
           </div>

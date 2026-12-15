@@ -14,6 +14,7 @@ if (bridgeToken) {
 const judgeAutoplay = qs.get('judge') === '1';
 
 let verdicts = {};
+let lastCaughtCode = null;
 let sim = new SimOrderer();
 let mode = 'SIMULATED'; // SIMULATED | LOCAL EMULATOR | REAL BOARD
 let bridgeConnected = false;
@@ -130,6 +131,27 @@ function showGotcha(code, verifyRes, note = '') {
   if (code !== 'PASS') {
     shameCount += 1;
     $('shame-pill').textContent = String(shameCount);
+  }
+  updateSlashButton(code);
+}
+
+// GlassLog.sol exposes two slash paths (BEACON_FRAUD and REORDER); INJECTION/OMISSION are
+// provable from receipts but have no on-chain slashing entry point in v1, so the button
+// falls back to staking the sequencer bond and says so.
+function updateSlashButton(code) {
+  lastCaughtCode = code;
+  const btn = $('btn-slash-bond');
+  const status = $('slash-status');
+  if (!btn) return;
+  const relevant = code === 'OMISSION' || code === 'REORDERING';
+  btn.disabled = !relevant || !currentBundle || (mode !== 'SIMULATED' && readOnly);
+  if (!status) return;
+  if (!relevant) {
+    status.textContent = '';
+  } else if (code === 'REORDERING') {
+    status.textContent = 'ready: slashForReorder (needs anchored epoch + executeBatch on-chain)';
+  } else {
+    status.textContent = 'GlassLog.sol has no omission slash; this stakes a bond (stakeSequencerBond)';
   }
 }
 
@@ -662,6 +684,36 @@ async function init() {
   $('atk-rewind').addEventListener('click', () => runMalloryAction('rewind'));
   $('atk-withhold').addEventListener('click', () => runMalloryAction('withhold'));
   $('atk-wrong-device').addEventListener('click', () => runMalloryAction('wrong_device'));
+
+  $('btn-slash-bond')?.addEventListener('click', async () => {
+    const btn = $('btn-slash-bond');
+    const status = $('slash-status');
+    if (!currentBundle) return;
+    const deviceId = bridgeDevId || currentBundle.device_public_key?.device_id;
+    const epoch = Number(
+      currentBundle.close?.body?.epoch ?? currentBundle.epoch_open?.body?.epoch ?? 0,
+    );
+    const ordered = (currentBundle.accepted || []).map((a) => a.tx_id);
+    let payload;
+    if (lastCaughtCode === 'REORDERING' && ordered.length >= 2) {
+      // tx_id_a canonically sorts before tx_id_b (GO-ORD-v2), yet it executed later.
+      payload = { kind: 'reorder', device_id: deviceId, epoch, tx_id_a: ordered[0], tx_id_b: ordered[1] };
+    } else {
+      payload = { kind: 'stake', device_id: deviceId };
+    }
+    btn.disabled = true;
+    if (status) status.textContent = `submitting on-chain ${payload.kind} via cast...`;
+    try {
+      const r = await apiFetch('/api/slash', { method: 'POST', body: JSON.stringify(payload) });
+      const summary = String(r.cast || JSON.stringify(r)).slice(0, 140);
+      if (status) status.textContent = `on-chain ${payload.kind}: ${summary}`;
+      $('gotcha-raw').textContent = `${$('gotcha-raw').textContent}\n\n=== on-chain slash (${payload.kind}) ===\n${JSON.stringify(r, null, 2)}`;
+    } catch (e) {
+      if (status) status.textContent = `slash failed: ${e.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   $('btn-download-bundle').addEventListener('click', () => {
     if (!currentBundle) return;

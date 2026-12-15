@@ -7,3 +7,8 @@ license = "MIT"
 [features]
 default = []
 std = []
+
+[dev-dependencies]
+# Host-only reference encoder used by the QR Version 3-L conformance tests
+# (bit-packing, per-mask bitmap parity and best-mask selection).
+qrcode = { version = "0.14", default-features = false }
