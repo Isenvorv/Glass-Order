@@ -638,13 +638,21 @@ fn recv_for_seq(
     // timed-out job. try_recv + a short sleep is bound by construction.
     let start = std::time::Instant::now();
     let budget = std::time::Duration::from_millis(deadline_ms);
+    // Clock-independent ceiling: on Xous the wall clock has been observed to
+    // stall in some threads, which would make an Instant-only deadline spin
+    // forever - and this loop runs on the HID thread, so that would take ping
+    // and diag down with it. Each iteration is one yield, so the count alone
+    // guarantees termination.
+    let max_iters: u64 = deadline_ms.saturating_mul(25_000);
+    let mut iters: u64 = 0;
     loop {
         match rx.try_recv() {
             Ok(reply) if reply.seq == seq => return Some(reply),
             Ok(_stale) => continue, // late reply from a timed-out job: drop it
             Err(TryRecvError::Disconnected) => return None,
             Err(TryRecvError::Empty) => {
-                if start.elapsed() >= budget {
+                iters += 1;
+                if start.elapsed() >= budget || iters >= max_iters {
                     return None;
                 }
                 // yield, not sleep: std sleep on Xous has coarse/erratic
