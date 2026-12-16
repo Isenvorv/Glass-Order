@@ -4,6 +4,21 @@
 > `./scripts/check-env.sh` reports what is missing. If something goes wrong, see
 > `docs/TROUBLESHOOTING.md`. The local bridge's HTTP surface is documented in `docs/bridge-api.md`.
 
+## 0. Reproducible bootstrap (recommended for a fresh machine)
+
+`scripts/bootstrap.sh` sets up the two things every build needs and that are easiest to get wrong:
+
+1. the Rust toolchain check (including the `riscv32imac-unknown-xous-elf` target), and
+2. the **pinned sibling `xous-core` checkout** at `d1d4b9bca` with `patches/` applied idempotently.
+
+```bash
+./scripts/bootstrap.sh              # uses ../xous-core by default
+./scripts/bootstrap.sh /path/to/xous-core
+```
+
+It never edits this repository, refuses to switch revisions of a dirty checkout, and prints the
+optional tools (Python, Node, Foundry) that are missing. Windows users can run it from Git Bash.
+
 ## 1. Prerequisites
 - Rust via `rustup` (`rustup update`), Python 3.10+, Foundry (`forge` / `anvil` / `cast`), Node 22+
   - Foundry installs into `~/.foundry/bin`, which is often **not** on `PATH`; add it if `forge`

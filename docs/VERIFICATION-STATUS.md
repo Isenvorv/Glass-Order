@@ -5,10 +5,10 @@ run, on what, and with what result?* It exists so that a judge, auditor or seque
 the difference between **demonstrated**, **emulator-only**, **source-read** and **untested** — without
 reading the whole tree.
 
-**Run of record:** 2026-12-15, on the development laptop (`rustc/cargo 1.100.1`,
+**Run of record:** 2026-12-15 on the development laptop (`rustc/cargo 1.100.1`,
 `riscv32imac-unknown-xous-elf` sysroot installed), against `xous-core` @ `d1d4b9bca`
-(`devcon8-workshop`) + `patches/0001-xous-core-dabao.patch`, with the Dabao board **not attached**
-(`--hid` paths therefore untested).
+(`devcon8-workshop`) + the patches in `patches/`; and 2026-12-16 on physical Dabao silicon
+(`GH52HY`, section 6).
 
 Environment labels used below (the project's convention):
 
@@ -48,13 +48,14 @@ Environment labels used below (the project's convention):
 
 | Item | Why it matters | Status |
 |---|---|---|
-| **Post-plan image flashed and re-verified on silicon** | The current tree's firmware (ChaCha20 at-rest wrap, BIO co-witness, `GO1C` OLED QR, live trap) has **only** host/emulator evidence; the board-validated silicon evidence belongs to the older `v0.2-validated-board` lineage | `NOT-RUN` (board not attached) |
-| USB HID transport on silicon (`1d50:6197`), udev rule, re-plug | The emulator uses TCP, so the HID framing path is untested on hardware | `NOT-RUN` |
-| On-chip `keystore` slots, RRAM journal, one-way counter, TRNG for **this** lineage | Persistence and monotonicity are the core product claim | `NOT-RUN` (older lineage: `BOARD-TESTED`) |
-| Physical SH1106 OLED output | The `GO1C` QR is the anti-USB-blackhole channel; it has never been seen on glass | `NOT-RUN` (host-rendered goldens only) |
-| BIO cores running application logic on silicon | `firmware/bio-b0-fifo` (BIO pops `41`, adds 1, pushes `42` over FIFOs, no pins/BDMA/keystore) builds and is packaged, but was **never flashed** | `NOT-RUN` — so the honest count is **0 of 4 BIO cores demonstrated on silicon** |
+| **Full write path on silicon for this lineage** (accept → receipt → close → export) | The current tree's firmware (ChaCha20 at-rest wrap, BIO co-witness, `GO1C` OLED QR, live trap) has host/emulator evidence for the whole lifecycle; the board reached epoch open but the unit is out of epochs | `NOT-RUN` - blocked by `MAX_STORED_EPOCHS` 8/8 on the development unit (section 6), not a failing test |
+| `TRNG`, `BIO` witness exchange, `OWC` increment, journal write commit, suspend/resume | Only reachable through a successful write | `NOT-RUN` (section 6) |
+| `GO1C` QR rendered on glass | The QR is the anti-USB-blackhole channel; the OLED identity page was seen, the QR page was not | `NOT-RUN` (host-rendered goldens only) |
+| BIO cores running application logic on silicon | `firmware/bio-b0-fifo` (BIO pops `41`, adds 1, pushes `42` over FIFOs, no pins/BDMA/keystore) builds and is packaged, but was **never flashed** | `NOT-RUN` — the honest count is **0 of 4 BIO cores demonstrated on silicon** |
 | Physical power-cut recovery for this lineage | 5× USB yanks were demonstrated on the older lineage | `NOT-RUN` here |
 | IRIS die inspection | Out of scope without the rig; open RTL remains the inspectable layer | `NOT-RUN` |
+
+Moved to *executed* by the 2026-12-16 board run (section 6): USB HID transport on silicon, keystore/RRAM/OWC **read** path, basic SH1106 OLED output, the read-only demo floor, and reply-path health after a refused write.
 
 ## 3 · Known limits that this repository does **not** hide
 
@@ -75,6 +76,18 @@ Environment labels used below (the project's convention):
   separately gated BDMA path, whose filters check physical RAM page frames rather than Sv32 PIDs.
 
 ## 4 · Reproduce it
+
+Each evidence category, how to reproduce it, and what log you get:
+
+| Category | What actually runs | Reproduce with | Log / evidence you get |
+|---|---|---|---|
+| **Host-only tests** | pure-Rust model/proto/conformance suites, firmware suites, both independent verifiers, ISO 18004 QR conformance | `cargo test --workspace --release`; `cd firmware; cargo test --release --workspace`; `node --test verifier/js/test_verify.mjs web/test_web.mjs`; `python -m pytest -q verifier/python` | each suite's `test result:` line and exit code on stdout |
+| **Emulator tests** | the real Xous kernel + `ordererd` + `hostlink` compiled for the host, USB replaced by TCP | `cargo xtask dabao-emu <ordererd.exe> <hostlink.exe>` in `../xous-core`, then `glassctl --state-dir .state ...` | device replies on `127.0.0.1:7600`; the exported bundle checked by both verifiers |
+| **Real hardware tests** | the same notary on Dabao silicon over USB HID | `glassctl --hid ping`, `status`, `diag`, `enroll`, `export`; `scripts/demo.sh` | the section 6 table; the `diag` flight recorder; per-command exit codes |
+| **Real contract execution** | Foundry tests and a live Anvil chain driven by the bridge | `cd contracts; forge test -vvv`; `node slash_probe.mjs http://127.0.0.1:8787 <token>` with `GLASS_LOG_ADDR` set | forge pass/fail summary; the emitted tx hash/receipt from the probe |
+| **Simulated demonstrations** | the in-browser state machine producing real signed artifacts, plus the UI demo lab | `glassctl serve` → open the UI → `07 Demo Lab`; or `node --test web/test_web.mjs` | the UI verdict panel and `web/verdicts.json` |
+
+Copy-paste version:
 
 ```powershell
 # 1. Host + firmware suites, contract suite, verifiers
