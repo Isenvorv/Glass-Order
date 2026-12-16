@@ -2,7 +2,7 @@
 
 **A private sequencer can still censor you — Glass Order just makes it leave a receipt.**
 
-Glass Order is an open-silicon **order-and-receipt engine** for private sequencers, built for **Dabao (Baochip-1x, RISC-V RV32IMAC)** running the **Xous** microkernel. Instead of trusting an opaque cloud server or black-box TEE to order transactions fairly, users encrypt fixed-size (`256`-byte) intents directly to a small, inspectable chip on a desk.
+Glass Order is an open-silicon **order-and-receipt engine** for private sequencers, built for **Dabao (Baochip-1x, RISC-V RV32IMAC)** running the **Xous** microkernel. Instead of trusting an opaque cloud server or black-box TEE to order transactions fairly, users seal fixed-size (`256`-byte) intents into (`512`-byte) encrypted cells addressed directly to a small, inspectable chip on a desk.
 
 ---
 
